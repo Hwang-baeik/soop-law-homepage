@@ -22,9 +22,9 @@ const env = {
   NAVERWORKS_CHANNEL_SYNC_SECRET: 'test-channel-sync-secret',
 };
 function fixture(overrides = {}) {
-  const records = new Map(), pending = new Map(), delivered = [], tokens = [], expirations = new Map();
+  const records = new Map(), pending = new Map(), delivered = [], tokens = [], expirations = new Map(), outbound = [];
   const channels = new Set(), calendarEvents = new Map(), calendarPosts = [];
-  const state = { mode: 'ok', tokenFails: false, storageFails: false, calendarMode: 'ok' };
+  const state = { mode: 'ok', tokenFails: false, storageFails: false, calendarMode: 'ok', now: instant };
   const http = async (url, options) => {
     assert.equal(options.cache, 'no-store');
     if (url === env.UPSTASH_REDIS_REST_URL) {
@@ -41,6 +41,17 @@ function fixture(overrides = {}) {
       else if (command === 'MGET') result = args.map(key => records.get(key) ?? null);
       else if (command === 'ZRANGE') result = [...pending].sort((a,b) => a[1]-b[1]).slice(args[1], args[2]+1).map(([key])=>key);
       else if (command === 'EVAL') {
+        if (args[0].startsWith('-- status-interaction-v1')) {
+          const [, count, stateKey, jobKey, queue, expected, next, job, time] = args;
+          assert.equal(count,3); assert.equal(queue,'naverworks:123:pending');
+          if (records.has(jobKey)) result=0;
+          else if ((records.get(stateKey)||'') !== expected) result=-1;
+          else {
+            if(next){records.set(stateKey,next);expirations.set(stateKey,900);}else records.delete(stateKey);
+            records.set(jobKey,job);expirations.set(jobKey,86400);pending.set(jobKey,time);result=1;
+          }
+          return Response.json({result});
+        }
         const [script, count, key, queue, ...values] = args;
         assert.equal(count, 2); assert.equal(queue, 'naverworks:123:pending');
         if (script.startsWith("if not redis.call('GET'")) {
@@ -67,7 +78,7 @@ function fixture(overrides = {}) {
       const claims = JSON.parse(Buffer.from(payload, 'base64url'));
       assert.equal(claims.iss, env.NAVERWORKS_CLIENT_ID);
       assert.equal(claims.sub, env.NAVERWORKS_SERVICE_ACCOUNT);
-      assert.equal(claims.iat, instant / 1000); assert.equal(claims.exp, instant / 1000 + 300);
+      assert.equal(claims.iat, state.now / 1000); assert.equal(claims.exp, state.now / 1000 + 300);
       assert.ok(verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, 'base64url')));
       assert.ok(['bot.message', 'calendar'].includes(options.body.get('scope')));
       assert.equal(options.body.get('grant_type'), 'urn:ietf:params:oauth:grant-type:jwt-bearer');
@@ -96,14 +107,15 @@ function fixture(overrides = {}) {
       if (state.calendarMode === 'timeout') throw Error('Response lost after event creation');
       return Response.json({eventComponents:[entry]}, {status:201});
     }
-    assert.equal(url, 'https://www.worksapis.com/v1.0/bots/123/channels/room-a/messages');
+    assert.match(url, /^https:\/\/www\.worksapis\.com\/v1\.0\/bots\/123\/channels\/room-[ab]\/messages$/);
     assert.equal(options.headers.Authorization, 'Bearer mock-access');
-    delivered.push(JSON.parse(options.body).content.text);
+    const body=JSON.parse(options.body); outbound.push({url,...body});
+    delivered.push(body.content.text);
     if (state.mode === 'timeout') throw Error('Simulated ambiguous timeout');
     return new Response(null, { status: state.mode === 'reject' ? 429 : state.mode === 'server-error' ? 500 : 201 });
   };
-  const bot = createBot({ ...env, ...overrides }, http, () => instant);
-  return { bot, http, state, records, pending, delivered, tokens, expirations, calendarEvents, calendarPosts };
+  const bot = createBot({ ...env, ...overrides }, http, () => state.now);
+  return { bot, http, state, records, pending, delivered, tokens, expirations, calendarEvents, calendarPosts, outbound };
 }
 function event(text, extra = {}) {
   return { type: 'message', issuedTime: new Date(instant).toISOString(), source: { channelId: 'room-a', userId: 'employee' }, content: { type: 'text', text }, ...extra };
@@ -338,6 +350,101 @@ for(const mode of ['forbidden','reject','unconfigured']) test(`calendar failure 
   assert.equal(f.calendarEvents.size,0);
   assert.ok(f.delivered[0].includes('등록을 확인하지 못했습니다.'));
   assert.ok(!f.delivered[0].includes('등록했습니다.'));
+});
+
+const statusEvent=(index,extra={})=>event(undefined,{type:'postback',content:undefined,data:`soop:status:v1:${index}`,...extra});
+const choiceEvent=(data,extra={})=>event(undefined,{type:'postback',content:undefined,data,...extra});
+const selection=f=>JSON.parse([...f.records].find(([key])=>key.includes(':selection:'))[1]);
+
+for(const [index,[keyword,reply]] of RULES.entries()) test(`status menu asks for a date before responding to ${keyword}`,async()=>{
+  const f=fixture(); await f.bot.accept(request(statusEvent(index))); await f.bot.drain();
+  assert.equal(f.delivered.length,1); assert.ok(f.delivered[0].includes(`${keyword} 날짜를 선택`));
+  const actions=f.outbound[0].content.quickReply.items.map(item=>item.action);
+  assert.deepEqual(actions.map(action=>action.label),['오늘','어제','직접 입력','취소']);
+  assert.ok(actions.every(action=>action.type==='postback' && action.text && !action.displayText));
+  await f.bot.accept(request(event('2026-12-03',{issuedTime:new Date(instant+1000).toISOString()}))); await f.bot.drain();
+  assert.equal(f.delivered.at(-1),`2026-12-03 ${keyword} · ${reply}`);
+  assert.equal(selection(f).active,false); assert.equal(f.calendarPosts.length,0);
+});
+
+test('today and yesterday date buttons use the Korean date and remain idempotent',async()=>{
+  for(const [action,date] of [['today','2026-11-05'],['yesterday','2026-11-04']]){
+    const f=fixture(); const open=statusEvent(0);
+    await f.bot.accept(request(open)); await f.bot.drain();
+    const data=f.outbound[0].content.quickReply.items.find(item=>item.action.data.endsWith(':'+action)).action.data;
+    const choice=choiceEvent(data,{issuedTime:new Date(instant+1000).toISOString()});
+    await f.bot.accept(request(choice)); await f.bot.drain();
+    const restarted=createBot(env,f.http,()=>instant);
+    await restarted.accept(request(choice)); await restarted.accept(request(open)); await restarted.drain();
+    assert.deepEqual(f.delivered.at(-1),`${date} #안내완료 · 정보 취합 후 서류작성 해야합니다.`);
+    assert.equal(f.delivered.length,2); assert.equal(selection(f).active,false);
+  }
+});
+
+test('staff members and rooms have independent date selections, and another member cannot use a date button',async()=>{
+  const f=fixture();
+  await f.bot.accept(request(statusEvent(0))); await f.bot.drain();
+  const foreignButton=f.outbound[0].content.quickReply.items[0].action.data;
+  const otherUser={channelId:'room-a',userId:'other-employee'};
+  await f.bot.accept(request(choiceEvent(foreignButton,{source:otherUser}))); await f.bot.drain();
+  assert.ok(f.delivered.at(-1).includes('다른 분'));
+  await f.bot.accept(request(statusEvent(4,{source:otherUser})));
+  await f.bot.accept(request(statusEvent(3,{source:{channelId:'room-b',userId:'employee'}})));
+  await f.bot.drain();
+  const issuedTime=new Date(instant+2000).toISOString();
+  await f.bot.accept(request(event('2026-12-03',{issuedTime})));
+  await f.bot.accept(request(event('2026-12-04',{source:otherUser,issuedTime})));
+  await f.bot.accept(request(event('2026-12-05',{source:{channelId:'room-b',userId:'employee'},issuedTime})));
+  await f.bot.drain();
+  assert.deepEqual(f.delivered.slice(-3),['2026-12-03 #안내완료 · 정보 취합 후 서류작성 해야합니다.','2026-12-04 #등기완료 · 등기완료서류 준비를 해야합니다.','2026-12-05 #접수완료 · 완료, 보정 등 대기 중입니다.']);
+  assert.ok(f.outbound.at(-1).url.includes('/room-b/'));
+});
+
+test('invalid dates can be corrected; unrelated messages and ordinary workflow commands still work',async()=>{
+  const f=fixture(); await f.bot.accept(request(statusEvent(1))); await f.bot.drain();
+  assert.equal(await f.bot.accept(request(event('대화 중 일반 메시지'))),false);
+  await f.bot.accept(request(event('2026-02-30'))); await f.bot.drain();
+  assert.ok(f.delivered.at(-1).includes('올바른 날짜')); assert.equal(selection(f).active,true);
+  await f.bot.accept(request(event('2026-12-01 #비용확인'))); await f.bot.drain();
+  assert.equal(f.delivered.at(-1),'2026-12-01 #비용확인 · 비용이 확인되었습니다.');
+  await f.bot.accept(request(event('2026-12-03'))); await f.bot.drain();
+  assert.equal(f.delivered.at(-1),'2026-12-03 #서류작성완료 · 날인 및 접수준비를 해야합니다.');
+});
+
+test('cancelled, expired and replaced date buttons cannot complete a different selection',async()=>{
+  const f=fixture(); await f.bot.accept(request(statusEvent(0))); await f.bot.drain();
+  const oldButton=f.outbound[0].content.quickReply.items[0].action.data;
+  await f.bot.accept(request(statusEvent(4,{issuedTime:new Date(instant+1000).toISOString()}))); await f.bot.drain();
+  await f.bot.accept(request(choiceEvent(oldButton,{issuedTime:new Date(instant+2000).toISOString()}))); await f.bot.drain();
+  assert.ok(f.delivered.at(-1).includes('만료')); assert.equal(selection(f).index,4); assert.equal(selection(f).active,true);
+  await f.bot.accept(request(event('취소',{issuedTime:new Date(instant+3000).toISOString()}))); await f.bot.drain();
+  assert.equal(selection(f).active,false);
+  const count=f.delivered.length; assert.equal(await f.bot.accept(request(event('2026-12-03'))),false); assert.equal(f.delivered.length,count);
+  const g=fixture(); await g.bot.accept(request(statusEvent(0))); await g.bot.drain();
+  const expired=g.outbound[0].content.quickReply.items[0].action.data;
+  g.state.now=instant+16*60000;
+  const restarted=createBot(env,g.http,()=>g.state.now);
+  await restarted.accept(request(choiceEvent(expired,{issuedTime:new Date(instant+16*60000).toISOString()}))); await restarted.drain();
+  assert.ok(g.delivered.at(-1).includes('만료'));
+});
+
+test('concurrent menu callbacks use atomic state changes and stale selections cannot overwrite newer ones',async()=>{
+  const f=fixture(), other=createBot(env,f.http,()=>instant);
+  await Promise.all([f.bot.accept(request(statusEvent(0))),other.accept(request(statusEvent(4,{issuedTime:new Date(instant+1000).toISOString()})))]);
+  assert.equal(selection(f).index,4);
+  assert.equal(await f.bot.accept(request(statusEvent(2))),false);
+  assert.equal(selection(f).index,4);
+});
+
+test('the direct date entry button prompts without finishing; malformed and unsigned actions do not change state',async()=>{
+  const f=fixture();
+  assert.equal(await f.bot.accept(request(choiceEvent('soop:status:v1:99'))),false);
+  await assert.rejects(f.bot.accept(request(statusEvent(0),{'X-WORKS-Signature':'invalid'})));
+  assert.equal(f.records.size,0);
+  await f.bot.accept(request(statusEvent(0))); await f.bot.drain();
+  const input=f.outbound[0].content.quickReply.items[2].action.data;
+  await f.bot.accept(request(choiceEvent(input))); await f.bot.drain();
+  assert.ok(f.delivered.at(-1).includes('YYYY-MM-DD')); assert.equal(selection(f).active,true);
 });
 
 test('calendar digest reads the configured calendar and sends only once per Seoul date across instances',async()=>{

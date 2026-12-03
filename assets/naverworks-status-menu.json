@@ -1,0 +1,87 @@
+{
+  "richmenuName": "업무 상태 선택 6종 v1",
+  "areas": [
+    {
+      "action": {
+        "type": "postback",
+        "label": "#안내완료",
+        "data": "soop:status:v1:0"
+      },
+      "bounds": {
+        "x": 0,
+        "y": 0,
+        "width": 833,
+        "height": 421
+      }
+    },
+    {
+      "action": {
+        "type": "postback",
+        "label": "#서류작성완료",
+        "data": "soop:status:v1:1"
+      },
+      "bounds": {
+        "x": 833,
+        "y": 0,
+        "width": 833,
+        "height": 421
+      }
+    },
+    {
+      "action": {
+        "type": "postback",
+        "label": "#비용확인",
+        "data": "soop:status:v1:2"
+      },
+      "bounds": {
+        "x": 1666,
+        "y": 0,
+        "width": 834,
+        "height": 421
+      }
+    },
+    {
+      "action": {
+        "type": "postback",
+        "label": "#접수완료",
+        "data": "soop:status:v1:3"
+      },
+      "bounds": {
+        "x": 0,
+        "y": 421,
+        "width": 833,
+        "height": 422
+      }
+    },
+    {
+      "action": {
+        "type": "postback",
+        "label": "#등기완료",
+        "data": "soop:status:v1:4"
+      },
+      "bounds": {
+        "x": 833,
+        "y": 421,
+        "width": 833,
+        "height": 422
+      }
+    },
+    {
+      "action": {
+        "type": "postback",
+        "label": "#완료서류발송",
+        "data": "soop:status:v1:5"
+      },
+      "bounds": {
+        "x": 1666,
+        "y": 421,
+        "width": 834,
+        "height": 422
+      }
+    }
+  ],
+  "size": {
+    "width": 2500,
+    "height": 843
+  }
+}

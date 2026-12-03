@@ -14,10 +14,19 @@ export const WELCOME = "업무 안내 봇입니다.\n봇 사용법은 아래 공
   + "\n\n이 안내는 대화방별 최초 1회만 발송합니다.";
 
 type Environment = Record<string, string | undefined>;
-type Event = { type: string; issuedTime: string; source: { channelId?: string; userId?: string }; content?: { type?: string; text?: string } };
+type Event = { type: string; issuedTime: string; source: { channelId?: string; userId?: string }; content?: { type?: string; text?: string }; data?: string };
 type CalendarTime = { date: string; dateTime?: never; timeZone?: never } | { date?: never; dateTime: string; timeZone: string };
 type CalendarEntry = { eventId: string; summary: string; start: CalendarTime; end?: CalendarTime };
-type Job = { channelId: string; text: string; kind: "welcome" | "message"; status: "pending" | "sending" | "sent" | "uncertain"; calendar?: CalendarEntry };
+type QuickReply = { items: { action: { type: "postback"; label: string; data: string; text: string } }[] };
+type Job = { channelId: string; text: string; kind: "welcome" | "message"; status: "pending" | "sending" | "sent" | "uncertain"; calendar?: CalendarEntry; quickReply?: QuickReply };
+type StatusSelection = { index: number; nonce: string; issuedTime: number; expiresAt: number; active: boolean };
+const STATUS_PREFIX = "soop:status:v1:", DATE_PREFIX = "soop:date:v1:";
+const seoulDate = (time: number) => new Intl.DateTimeFormat("sv-SE", { timeZone: "Asia/Seoul", year: "numeric", month: "2-digit", day: "2-digit" }).format(time);
+function validDate(date: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || date < "1900-01-01") return false;
+  const time = Date.parse(`${date}T00:00:00Z`);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date;
+}
 const CALENDAR_HELP = "일정을 아래 형식으로 보내주세요. (한국 시간, 제목은 200자 이내)\n#일정\n2026-12-04 13시 : 애드럼 날인\n분은 13시 30분 또는 13:30으로 입력할 수 있습니다.\n시간 없이 ‘2026-12-04 : 애드럼 날인’으로 보내면 종일 일정으로 등록합니다.";
 
 export function parseCalendarCommand(text: string): Omit<CalendarEntry, "eventId"> | undefined {
@@ -59,6 +68,12 @@ const CLAIM = `local raw=redis.call('GET',KEYS[1]); if not raw then redis.call('
   redis.call('ZREM',KEYS[2],KEYS[1]); return raw`;
 const FINISH = `redis.call('SET',KEYS[1],ARGV[1]); if tonumber(ARGV[2])>0 then redis.call('EXPIRE',KEYS[1],ARGV[2]) end
   if ARGV[3]=='pending' then redis.call('ZADD',KEYS[2],ARGV[4],KEYS[1]) end return 1`;
+// Change a member's selection and persist its reply together, without replaying an old callback.
+const INTERACT = `-- status-interaction-v1
+  if redis.call('GET',KEYS[2]) then return 0 end
+  if (redis.call('GET',KEYS[1]) or '')~=ARGV[1] then return -1 end
+  if ARGV[2]~='' then redis.call('SET',KEYS[1],ARGV[2],'EX',900) else redis.call('DEL',KEYS[1]) end
+  redis.call('SET',KEYS[2],ARGV[3],'EX',86400); redis.call('ZADD',KEYS[3],ARGV[4],KEYS[2]); return 1`;
 
 export function createBot(env: Environment = process.env, http: typeof fetch = fetch, now = Date.now) {
   function required(name: string) {
@@ -164,6 +179,62 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
     }
     if (!await existing()) throw new BotError("calendar_creation_unconfirmed");
   }
+  async function statusInteraction(event: Event, channelId: string) {
+    const userId = event.source.userId;
+    if (typeof userId !== "string" || !userId || userId === env.NAVERWORKS_BOT_ID) return false;
+    const data = event.type === "postback" && typeof event.data === "string" ? event.data : "";
+    const text = event.type === "message" && event.content?.type === "text" ? event.content.text?.trim() || "" : "";
+    const open = data.startsWith(STATUS_PREFIX) ? data.slice(STATUS_PREFIX.length) : undefined;
+    const choice = data.startsWith(DATE_PREFIX) ? data.slice(DATE_PREFIX.length).split(":") : undefined;
+    if (open !== undefined && !/^[0-5]$/.test(open)) return false;
+    if (choice && (choice.length !== 2 || !/^[a-f0-9]{24}$/.test(choice[0]) || !["today", "yesterday", "input", "cancel"].includes(choice[1]))) return false;
+    if (open === undefined && !choice && !/^(?:\d{4}[-./]\d{1,2}[-./]\d{1,2}|오늘|어제|취소|#취소)$/.test(text)) return false;
+    const stateKey = `${prefix()}selection:${hash(JSON.stringify([channelId, userId]))}`;
+    const jobKey = `${prefix()}interaction:${hash(JSON.stringify(event))}`;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const raw = await redis(["GET", stateKey]) as string | null;
+      let state: StatusSelection | undefined;
+      if (raw) {
+        try { state = JSON.parse(raw); } catch { throw new BotError("invalid_status_selection"); }
+        if (!state || !Number.isInteger(state.index) || !RULES[state.index] || typeof state.nonce !== "string" || !Number.isFinite(state.issuedTime) || !Number.isFinite(state.expiresAt)) throw new BotError("invalid_status_selection");
+      }
+      const issuedTime = Date.parse(event.issuedTime);
+      if (state && state.issuedTime > issuedTime) return false;
+      let next = state;
+      let reply: string;
+      let quickReply: QuickReply | undefined;
+      if (open !== undefined) {
+        next = { index: Number(open), nonce: hash(JSON.stringify(event)).slice(0, 24), issuedTime, expiresAt: now() + 15 * 60000, active: true };
+        reply = `${RULES[next.index][0]} 날짜를 선택하거나 YYYY-MM-DD 형식으로 입력해주세요.\n예: ${seoulDate(now())}\n선택하신 분이 15분 이내에 응답해주세요.`;
+        const nonce = next.nonce;
+        quickReply = { items: [["오늘", "today"], ["어제", "yesterday"], ["직접 입력", "input"], ["취소", "cancel"]].map(([label, action]) => ({ action: { type: "postback", label, data: `${DATE_PREFIX}${nonce}:${action}`, text: label } })) };
+      } else if (!state?.active || state.expiresAt <= now() || (choice && choice[0] !== state.nonce)) {
+        if (!choice) return false;
+        reply = "이 날짜 버튼은 만료되었거나 다른 분의 선택입니다. 본인이 하단 상태 메뉴에서 다시 선택해주세요.";
+      } else {
+        const action = choice?.[1] || (text === "오늘" ? "today" : text === "어제" ? "yesterday" : ["취소", "#취소"].includes(text) ? "cancel" : "date");
+        if (action === "cancel") {
+          next = { ...state, issuedTime, active: false };
+          reply = "날짜 입력을 취소했습니다.";
+        } else if (action === "input") {
+          reply = `${RULES[state.index][0]} 날짜를 YYYY-MM-DD 형식으로 입력해주세요.\n예: ${seoulDate(now())}`;
+        } else {
+          const date = action === "today" ? seoulDate(now()) : action === "yesterday" ? seoulDate(now() - 86400000) : text;
+          if (!validDate(date)) reply = `올바른 날짜를 YYYY-MM-DD 형식으로 입력해주세요.\n예: ${seoulDate(now())}`;
+          else {
+            const [keyword, message] = RULES[state.index];
+            reply = `${date} ${keyword} · ${message}`;
+            next = { ...state, issuedTime, active: false };
+          }
+        }
+      }
+      deliveryConfig();
+      const job: Job = { channelId, text: reply, kind: "message", status: "pending", ...(quickReply ? { quickReply } : {}) };
+      const result = await redis(["EVAL", INTERACT, 3, stateKey, jobKey, queue(), raw || "", next ? JSON.stringify(next) : "", JSON.stringify(job), now()]);
+      if (result !== -1) return true;
+    }
+    throw new BotError("status_selection_conflict");
+  }
   async function accept(request: Request) {
     if (request.headers.get("x-works-botid") !== required("NAVERWORKS_BOT_ID")) throw new BotError("invalid_bot", 401);
     if (Number(request.headers.get("content-length")) > 65536) throw new BotError("body_too_large", 413);
@@ -188,6 +259,7 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
     if (!Number.isFinite(timestamp) || Math.abs(now() - timestamp) > 10 * 60 * 1000) throw new BotError("expired_event", 400);
     const channelId = event.source.channelId;
     if (typeof channelId !== "string" || !channelId || channelId.length > 256) return false;
+    if (await statusInteraction(event, channelId)) return true;
     const actions: Job[] = [];
     let rememberChannel = event.type === "join";
     if (rememberChannel) actions.push({ channelId, text: `${WELCOME}\n\n채널 ID\n${channelId}`, kind: "welcome", status: "pending" });
@@ -274,7 +346,7 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
       try {
         const response = await http(`https://www.worksapis.com/v1.0/bots/${encodeURIComponent(required("NAVERWORKS_BOT_ID"))}/channels/${encodeURIComponent(job.channelId)}/messages`, {
           method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
-          body: JSON.stringify({ content: { type: "text", text: job.text } }), signal: AbortSignal.timeout(10000), cache: "no-store",
+          body: JSON.stringify({ content: { type: "text", text: job.text, ...(job.quickReply ? { quickReply: job.quickReply } : {}) } }), signal: AbortSignal.timeout(10000), cache: "no-store",
         });
         state = response.ok ? "sent" : response.status >= 500 ? "uncertain" : "pending";
         if (response.status === 401) tokens.delete("bot.message");
