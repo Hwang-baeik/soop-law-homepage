@@ -9,7 +9,7 @@ const compile = async path => ts.transpileModule(await fs.readFile(new URL(path,
 }).outputText;
 const moduleUrl = source => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
 const botUrl = moduleUrl(await compile('../lib/naverworks-bot.ts'));
-const { createBot, RULES, WELCOME, validSignature } = await import(botUrl);
+const { createBot, RULES, WELCOME, validSignature, parseCalendarCommand } = await import(botUrl);
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const instant = Date.parse('2026-11-05T02:00:00Z');
 const env = {
@@ -23,8 +23,8 @@ const env = {
 };
 function fixture(overrides = {}) {
   const records = new Map(), pending = new Map(), delivered = [], tokens = [], expirations = new Map();
-  const channels = new Set();
-  const state = { mode: 'ok', tokenFails: false, storageFails: false };
+  const channels = new Set(), calendarEvents = new Map(), calendarPosts = [];
+  const state = { mode: 'ok', tokenFails: false, storageFails: false, calendarMode: 'ok' };
   const http = async (url, options) => {
     assert.equal(options.cache, 'no-store');
     if (url === env.UPSTASH_REDIS_REST_URL) {
@@ -69,9 +69,26 @@ function fixture(overrides = {}) {
       assert.equal(claims.sub, env.NAVERWORKS_SERVICE_ACCOUNT);
       assert.equal(claims.iat, instant / 1000); assert.equal(claims.exp, instant / 1000 + 300);
       assert.ok(verify('RSA-SHA256', Buffer.from(`${header}.${payload}`), publicKey, Buffer.from(signature, 'base64url')));
-      assert.equal(options.body.get('scope'), 'bot.message');
+      assert.ok(['bot.message', 'calendar'].includes(options.body.get('scope')));
       assert.equal(options.body.get('grant_type'), 'urn:ietf:params:oauth:grant-type:jwt-bearer');
       return state.tokenFails ? new Response(null, { status: 403 }) : Response.json({ access_token: 'mock-access', expires_in: '3600' });
+    }
+    if (url.startsWith('https://www.worksapis.com/v1.0/users/calendar-owner/calendars/office-calendar/events')) {
+      assert.equal(options.headers.Authorization, 'Bearer mock-access');
+      if (state.calendarMode === 'forbidden') return new Response(null, {status:403});
+      if (options.method === 'GET') {
+        const entry = calendarEvents.get(url.split('/').at(-1));
+        return entry ? Response.json({eventComponents:[entry]}) : new Response(null,{status:404});
+      }
+      const body = JSON.parse(options.body);
+      assert.equal(body.sendNotification, false);
+      const [entry] = body.eventComponents;
+      calendarPosts.push(entry);
+      if (calendarEvents.has(entry.eventId)) return new Response(null,{status:409});
+      if (state.calendarMode === 'reject') return new Response(null,{status:400});
+      calendarEvents.set(entry.eventId,entry);
+      if (state.calendarMode === 'timeout') throw Error('Response lost after event creation');
+      return Response.json({eventComponents:[entry]}, {status:201});
     }
     assert.equal(url, 'https://www.worksapis.com/v1.0/bots/123/channels/room-a/messages');
     assert.equal(options.headers.Authorization, 'Bearer mock-access');
@@ -80,7 +97,7 @@ function fixture(overrides = {}) {
     return new Response(null, { status: state.mode === 'reject' ? 429 : state.mode === 'server-error' ? 500 : 201 });
   };
   const bot = createBot({ ...env, ...overrides }, http, () => instant);
-  return { bot, http, state, records, pending, delivered, tokens, expirations };
+  return { bot, http, state, records, pending, delivered, tokens, expirations, calendarEvents, calendarPosts };
 }
 function event(text, extra = {}) {
   return { type: 'message', issuedTime: new Date(instant).toISOString(), source: { channelId: 'room-a', userId: 'employee' }, content: { type: 'text', text }, ...extra };
@@ -161,7 +178,7 @@ test('welcome persists through restart and re-invitation, without task registrat
   assert.deepEqual(f.delivered, [`${WELCOME}\n\n채널 ID\nroom-a`]); assert.ok([...f.expirations.values()].every(ttl=>ttl===0));
   assert.ok(RULES.every(([keyword, reply]) => WELCOME.includes(keyword) && WELCOME.includes(reply)));
   assert.deepEqual(WELCOME.match(/^#.+$/gm), [
-    '#안내완료', '#서류작성완료', '#비용확인', '#접수완료', '#등기완료', '#완료서류발송', '#채널ID',
+    '#안내완료', '#서류작성완료', '#비용확인', '#접수완료', '#등기완료', '#완료서류발송', '#채널ID', '#일정',
   ]);
   assert.ok(!WELCOME.includes('자동 등록'));
 });
@@ -239,6 +256,69 @@ test('operator recovery requires the configured secret', () => {
   assert.equal(f.bot.authorizedRetry(new Request('https://sooplaw.com', { headers: { Authorization: 'Bearer test-retry-secret' } })), true);
   assert.equal(fixture({ NAVERWORKS_RETRY_SECRET: undefined }).bot.authorizedRetry(new Request('https://sooplaw.com')), false);
 });
+const calendarConfig = { NAVERWORKS_CALENDAR_USER_ID: 'calendar-owner', NAVERWORKS_CALENDAR_ID: 'office-calendar' };
+test('calendar command preserves the entire title and registers Korean local time once', async () => {
+  const f = fixture(calendarConfig), data = event('#일정\n2026-12-04 13시 : 애드럼 날인');
+  await f.bot.accept(request(data)); await f.bot.accept(request(data));
+  await Promise.all([f.bot.drain(), createBot({...env,...calendarConfig},f.http,()=>instant).drain()]);
+  assert.equal(f.calendarPosts.length,1);
+  assert.equal(f.calendarPosts[0].summary,'2026-12-04 13시 : 애드럼 날인');
+  assert.deepEqual(f.calendarPosts[0].start,{dateTime:'2026-12-04T13:00:00',timeZone:'Asia/Seoul'});
+  assert.equal(f.calendarPosts[0].end,undefined);
+  assert.deepEqual(f.delivered,['2026-12-04 13시 : 애드럼 날인\n[사무소 일정] 캘린더에 등록했습니다.']);
+});
+
+for (const time of ['13시 30분', '13:30']) test(`calendar accepts minutes: ${time}`, () => {
+  const title = `2026-12-04 ${time} : 애드럼 날인`;
+  const entry = parseCalendarCommand(`#일정\r\n${title}`);
+  assert.equal(entry.summary,title);
+  assert.equal(entry.start.dateTime,'2026-12-04T13:30:00');
+});
+
+for(const line of ['2026-02-30 13시 : 업무','2026-12-04 24시 : 업무','2026-12-04 13:60 : 업무','2026-12-04 13시 : ','2026-12-04 13시 : 업무\n다른 일정','2026-12-04 13시 : '+ '가'.repeat(200)]) {
+  test(`invalid calendar input does not create an event: ${line.slice(0,30)}`,async()=>{
+    const f=fixture(calendarConfig);
+    await f.bot.accept(request(event('#일정\n'+line))); await f.bot.drain();
+    assert.equal(f.calendarPosts.length,0);
+    assert.ok(f.delivered[0].includes('아래 형식'));
+  });
+}
+
+test('calendar title containing a workflow hashtag does not trigger a separate workflow reply',async()=>{
+  const f=fixture(calendarConfig);
+  await f.bot.accept(request(event('#일정\n2026-12-04 13시 : #등기완료 확인'))); await f.bot.drain();
+  assert.equal(f.calendarPosts.length,1); assert.equal(f.delivered.length,1);
+});
+
+test('calendar creation survives a lost response and a rejected confirmation message without duplication',async()=>{
+  const f=fixture(calendarConfig);
+  f.state.calendarMode='timeout'; f.state.mode='reject';
+  await f.bot.accept(request(event('#일정\n2026-12-04 13시 : 애드럼 날인'))); await f.bot.drain();
+  assert.equal(f.calendarPosts.length,1); assert.equal(f.pending.size,1);
+  assert.ok(f.delivered[0].includes('등록했습니다.'));
+  f.state.mode='ok';
+  await createBot({...env,...calendarConfig},f.http,()=>instant).drain();
+  assert.equal(f.calendarPosts.length,1); assert.equal(f.pending.size,0);
+  assert.ok(f.delivered[1].includes('등록했습니다.'));
+});
+
+test('an already-created deterministic event is reconciled after interrupted local processing',async()=>{
+  const f=fixture(calendarConfig);
+  await f.bot.accept(request(event('#일정\n2026-12-04 13시 : 애드럼 날인')));
+  const job=JSON.parse([...f.records.values()][0]);
+  f.calendarEvents.set(job.calendar.eventId,job.calendar);
+  await f.bot.drain();
+  assert.equal(f.calendarPosts.length,0); assert.ok(f.delivered[0].includes('등록했습니다.'));
+});
+
+for(const mode of ['forbidden','reject','unconfigured']) test(`calendar failure never reports success: ${mode}`,async()=>{
+  const f=fixture(mode==='unconfigured'?{}:calendarConfig); f.state.calendarMode=mode;
+  await f.bot.accept(request(event('#일정\n2026-12-04 13시 : 애드럼 날인'))); await f.bot.drain();
+  assert.equal(f.calendarEvents.size,0);
+  assert.ok(f.delivered[0].includes('등록을 확인하지 못했습니다.'));
+  assert.ok(!f.delivered[0].includes('등록했습니다.'));
+});
+
 test('callback route acknowledges only after persistence, then schedules background delivery', async () => {
   const old = { ...process.env }, realFetch = globalThis.fetch, callbacks = [];
   const f = fixture(); Object.assign(process.env, env); globalThis.fetch = f.http;

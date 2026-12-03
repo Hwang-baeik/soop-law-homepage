@@ -12,11 +12,26 @@ const CHANNEL_ID_COMMAND = "#채널ID";
 export const WELCOME = "업무 안내 봇입니다. 아래 키워드가 포함된 메시지를 보내면 다음 할 일을 안내합니다.\n\n"
   + RULES.map(([keyword, reply]) => `${keyword}\n→ ${reply}`).join("\n\n")
   + `\n\n${CHANNEL_ID_COMMAND}\n→ 현재 메시지방의 채널 ID를 알려드립니다.`
+  + "\n\n#일정\n2026-12-04 13시 : 애드럼 날인\n→ [사무소 일정]에 둘째 줄 전체를 제목으로 등록합니다. (한국 시간)"
   + "\n\n이 안내는 대화방별 최초 1회만 발송합니다.";
 
 type Environment = Record<string, string | undefined>;
 type Event = { type: string; issuedTime: string; source: { channelId?: string; userId?: string }; content?: { type?: string; text?: string } };
-type Job = { channelId: string; text: string; kind: "welcome" | "message"; status: "pending" | "sending" | "sent" | "uncertain" };
+type CalendarEntry = { eventId: string; summary: string; start: { dateTime: string; timeZone: string } };
+type Job = { channelId: string; text: string; kind: "welcome" | "message"; status: "pending" | "sending" | "sent" | "uncertain"; calendar?: CalendarEntry };
+const CALENDAR_HELP = "일정을 아래 형식으로 보내주세요. (한국 시간, 제목은 200자 이내)\n#일정\n2026-12-04 13시 : 애드럼 날인\n분은 13시 30분 또는 13:30으로 입력할 수 있습니다.";
+
+export function parseCalendarCommand(text: string): Omit<CalendarEntry, "eventId"> | undefined {
+  const lines = text.trim().split(/\r?\n/).map(line => line.trim());
+  if (lines.length !== 2 || lines[0] !== "#일정" || lines[1].length > 200) return;
+  const match = lines[1].match(/^(\d{4}-\d{2}-\d{2})[ \t]+(?:(\d{1,2})시(?:[ \t]*(\d{1,2})분)?|(\d{1,2}):(\d{2}))[ \t]*[:：][ \t]*(\S.*)$/u);
+  if (!match) return;
+  const [, date, hourKorean, minuteKorean, hourClock, minuteClock] = match;
+  const hour = Number(hourKorean ?? hourClock), minute = Number(minuteKorean ?? minuteClock ?? 0);
+  const parsedDate = new Date(`${date}T00:00:00Z`);
+  if (date < "1900-01-01" || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date || hour > 23 || minute > 59) return;
+  return { summary: lines[1], start: { dateTime: `${date}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00`, timeZone: "Asia/Seoul" } };
+}
 export class BotError extends Error {
   constructor(public code: string, public status = 503) { super(code); }
 }
@@ -92,22 +107,55 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
   function deliveryConfig() {
     for (const key of ["NAVERWORKS_CLIENT_ID", "NAVERWORKS_CLIENT_SECRET", "NAVERWORKS_SERVICE_ACCOUNT", "NAVERWORKS_PRIVATE_KEY", "UPSTASH_REDIS_REST_URL", "UPSTASH_REDIS_REST_TOKEN"]) required(key);
   }
-  let token: { value: string; until: number } | undefined;
-  async function accessToken() {
+  const tokens = new Map<string, { value: string; until: number }>();
+  async function accessToken(scope = "bot.message") {
+    let token = tokens.get(scope);
     if (token && token.until > now()) return token.value;
     const issued = Math.floor(now() / 1000);
     const encode = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
     const payload = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iss: required("NAVERWORKS_CLIENT_ID"), sub: required("NAVERWORKS_SERVICE_ACCOUNT"), iat: issued, exp: issued + 300 })}`;
     const assertion = `${payload}.${sign("RSA-SHA256", Buffer.from(payload), required("NAVERWORKS_PRIVATE_KEY").replace(/\\n/g, "\n")).toString("base64url")}`;
     const response = await http("https://auth.worksmobile.com/oauth2/v2.0/token", {
-      method: "POST", body: new URLSearchParams({ assertion, grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", client_id: required("NAVERWORKS_CLIENT_ID"), client_secret: required("NAVERWORKS_CLIENT_SECRET"), scope: "bot.message" }),
+      method: "POST", body: new URLSearchParams({ assertion, grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer", client_id: required("NAVERWORKS_CLIENT_ID"), client_secret: required("NAVERWORKS_CLIENT_SECRET"), scope }),
       signal: AbortSignal.timeout(8000), cache: "no-store",
     });
     if (!response.ok) throw new BotError("token_request_failed");
     const data = await response.json();
     if (typeof data.access_token !== "string" || !Number.isFinite(Number(data.expires_in)) || Number(data.expires_in) <= 0) throw new BotError("invalid_token_response");
     token = { value: data.access_token, until: now() + Math.max(0, Number(data.expires_in) - 60) * 1000 };
+    tokens.set(scope, token);
     return token.value;
+  }
+  async function registerCalendar(entry: CalendarEntry) {
+    const endpoint = `https://www.worksapis.com/v1.0/users/${encodeURIComponent(required("NAVERWORKS_CALENDAR_USER_ID"))}/calendars/${encodeURIComponent(required("NAVERWORKS_CALENDAR_ID"))}/events`;
+    const bearer = await accessToken("calendar");
+    const call = async (url: string, method = "GET", body?: unknown) => {
+      const response = await http(url, {
+        method, headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }), cache: "no-store", signal: AbortSignal.timeout(10000),
+      });
+      if (response.status === 401) tokens.delete("calendar");
+      return response;
+    };
+    const existing = async () => {
+      const response = await call(`${endpoint}/${encodeURIComponent(entry.eventId)}`);
+      if (response.status === 404) return false;
+      if (!response.ok) throw new BotError(`calendar_lookup_${response.status}`);
+      const data = await response.json();
+      if (!data.eventComponents?.some((item: CalendarEntry) => item.eventId === entry.eventId && item.summary === entry.summary && item.start?.dateTime === entry.start.dateTime && item.start?.timeZone === entry.start.timeZone)) throw new BotError("calendar_event_mismatch");
+      return true;
+    };
+    // A stable event ID lets retries reconcile a creation whose response was lost.
+    if (await existing()) return;
+    try {
+      const response = await call(endpoint, "POST", { eventComponents: [entry], sendNotification: false });
+      if (response.ok) return;
+      if (response.status < 500 && response.status !== 409) throw new BotError(`calendar_create_${response.status}`);
+    } catch (error) {
+      if (error instanceof BotError) throw error;
+      // A timeout may have created the event; confirm it before reporting success.
+    }
+    if (!await existing()) throw new BotError("calendar_creation_unconfirmed");
   }
   async function accept(request: Request) {
     if (request.headers.get("x-works-botid") !== required("NAVERWORKS_BOT_ID")) throw new BotError("invalid_bot", 401);
@@ -137,8 +185,16 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
     let rememberChannel = event.type === "join";
     if (rememberChannel) actions.push({ channelId, text: `${WELCOME}\n\n채널 ID\n${channelId}`, kind: "welcome", status: "pending" });
     if (event.type === "message" && typeof event.source.userId === "string" && event.source.userId !== env.NAVERWORKS_BOT_ID && event.content?.type === "text" && typeof event.content.text === "string") {
+      const calendarCommand = /(^|\n)[ \t]*#일정[ \t]*(?:\r?\n|$)/u.test(event.content.text);
+      if (calendarCommand) {
+        const entry = parseCalendarCommand(event.content.text);
+        actions.push({ channelId, kind: "message", status: "pending",
+          text: entry ? `${entry.summary}\n[사무소 일정] 캘린더에 등록했습니다.` : CALENDAR_HELP,
+          ...(entry ? { calendar: { ...entry, eventId: `soop-bot-${hash(JSON.stringify(event))}` } } : {}),
+        });
+      }
       const hashtags = new Map<string, string>();
-      for (const [, date, keyword] of event.content.text.matchAll(/(?:(?<![\p{L}\p{M}\p{N}_-])(\d{4}-\d{2}-\d{2})[ \t]+)?(#[\p{L}\p{M}\p{N}_]+)/gu)) {
+      for (const [, date, keyword] of (calendarCommand ? "" : event.content.text).matchAll(/(?:(?<![\p{L}\p{M}\p{N}_-])(\d{4}-\d{2}-\d{2})[ \t]+)?(#[\p{L}\p{M}\p{N}_]+)/gu)) {
         if (!hashtags.get(keyword)) hashtags.set(keyword, date ?? "");
       }
       for (const [keyword, reply] of RULES) {
@@ -163,7 +219,7 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
   }
   async function drain() {
     // Acquire credentials before claiming jobs: authentication outages remain recoverable.
-    const jobs = await redis(["ZRANGE", queue(), 0, RULES.length]) as string[];
+    const jobs = await redis(["ZRANGE", queue(), 0, RULES.length + 1]) as string[];
     if (!jobs.length) return;
     const bearer = await accessToken();
     for (const key of jobs) {
@@ -171,13 +227,23 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
       if (!raw) continue;
       const job = JSON.parse(raw) as Job;
       let state: Job["status"] = "uncertain";
+      if (job.calendar) {
+        try { await registerCalendar(job.calendar); }
+        catch (error) {
+          console.error("naverworks_calendar_failed", { job: hash(key), code: error instanceof BotError ? error.code : "calendar_unavailable" });
+          job.text = `${job.calendar.summary}\n일정 등록을 확인하지 못했습니다. [사무소 일정] 캘린더에서 등록 여부를 확인한 뒤 다시 시도해주세요.`;
+        }
+        // Keep the determined outcome when a message delivery is retried.
+        delete job.calendar;
+        await redis(["EVAL", FINISH, 2, key, queue(), JSON.stringify({ ...job, status: "sending" }), 86400, "sending", now()]);
+      }
       try {
         const response = await http(`https://www.worksapis.com/v1.0/bots/${encodeURIComponent(required("NAVERWORKS_BOT_ID"))}/channels/${encodeURIComponent(job.channelId)}/messages`, {
           method: "POST", headers: { Authorization: `Bearer ${bearer}`, "Content-Type": "application/json" },
           body: JSON.stringify({ content: { type: "text", text: job.text } }), signal: AbortSignal.timeout(10000), cache: "no-store",
         });
         state = response.ok ? "sent" : response.status >= 500 ? "uncertain" : "pending";
-        if (response.status === 401) token = undefined;
+        if (response.status === 401) tokens.delete("bot.message");
         if (!response.ok) console.error("naverworks_delivery_rejected", { job: hash(key), status: response.status });
       } catch {
         // The remote server may have accepted a timed-out request. Never resend blindly.
