@@ -9,10 +9,8 @@ export const RULES = [
   ["#완료서류발송", "업무 정리를 해야합니다."],
 ] as const;
 const CHANNEL_ID_COMMAND = "#채널ID";
-export const WELCOME = "업무 안내 봇입니다. 아래 키워드가 포함된 메시지를 보내면 다음 할 일을 안내합니다.\n\n"
-  + RULES.map(([keyword, reply]) => `${keyword}\n→ ${reply}`).join("\n\n")
-  + `\n\n${CHANNEL_ID_COMMAND}\n→ 현재 메시지방의 채널 ID를 알려드립니다.`
-  + "\n\n#일정\n2026-12-04 13시 : 애드럼 날인\n→ [사무소 일정]에 둘째 줄 전체를 제목으로 등록합니다. (한국 시간)\n시간 없이 ‘2026-12-04 : 애드럼 날인’으로 보내면 종일 일정으로 등록합니다."
+export const WELCOME = "업무 안내 봇입니다.\n봇 사용법은 아래 공지사항 게시판에서 확인해주세요.\n\n"
+  + "https://board.worksmobile.com/main/post/4070000000216164570?ogToken=24101.baf7404f91ee4f669883404ee2905415"
   + "\n\n이 안내는 대화방별 최초 1회만 발송합니다.";
 
 type Environment = Record<string, string | undefined>;

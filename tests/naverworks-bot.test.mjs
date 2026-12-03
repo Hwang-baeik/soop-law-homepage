@@ -176,10 +176,8 @@ test('welcome persists through restart and re-invitation, without task registrat
   const restarted = createBot(env, f.http, () => instant);
   await restarted.accept(request(event(undefined, { type: 'join', content: undefined, issuedTime: new Date(instant+1000).toISOString() }))); await restarted.drain();
   assert.deepEqual(f.delivered, [`${WELCOME}\n\n채널 ID\nroom-a`]); assert.ok([...f.expirations.values()].every(ttl=>ttl===0));
-  assert.ok(RULES.every(([keyword, reply]) => WELCOME.includes(keyword) && WELCOME.includes(reply)));
-  assert.deepEqual(WELCOME.match(/^#.+$/gm), [
-    '#안내완료', '#서류작성완료', '#비용확인', '#접수완료', '#등기완료', '#완료서류발송', '#채널ID', '#일정',
-  ]);
+  assert.ok(WELCOME.includes('봇 사용법은 아래 공지사항 게시판에서 확인해주세요.'));
+  assert.ok(WELCOME.includes('https://board.worksmobile.com/main/post/4070000000216164570?ogToken=24101.baf7404f91ee4f669883404ee2905415'));
   assert.ok(!WELCOME.includes('자동 등록'));
 });
 test('channel registry preserves prior replies and records new invitations', async () => {
