@@ -224,9 +224,36 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
     }
     return true;
   }
-  async function drain() {
+  async function readCalendar(from: string, until: string) {
+    const bearer = await accessToken("calendar");
+    const query = new URLSearchParams({ fromDateTime: from, untilDateTime: until });
+    const response = await http(`https://www.worksapis.com/v1.0/users/${encodeURIComponent(required("NAVERWORKS_CALENDAR_USER_ID"))}/calendars/${encodeURIComponent(required("NAVERWORKS_CALENDAR_ID"))}/events?${query}`, {
+      headers: { Authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(10000), cache: "no-store",
+    });
+    if (response.status === 401) tokens.delete("calendar");
+    if (!response.ok) throw new BotError(`calendar_list_${response.status}`);
+    const data = await response.json();
+    if (!Array.isArray(data.events) || data.events.some((item: { eventComponents?: unknown }) => !Array.isArray(item.eventComponents))) throw new BotError("invalid_calendar_list");
+    return data.events.flatMap((item: { eventComponents: CalendarEntry[] }) => item.eventComponents);
+  }
+  async function sendDigest(date: string, messages: string[]) {
+    const channelId = required("NAVERWORKS_DIGEST_CHANNEL_ID");
+    const keys: string[] = [];
+    deliveryConfig();
+    for (const [index, text] of messages.entries()) {
+      const key = `${prefix()}digest:${date}:${hash(channelId)}:${index}`;
+      const job: Job = { channelId, text, kind: "message", status: "pending" };
+      await redis(["EVAL", ENQUEUE, 2, key, queue(), JSON.stringify(job), 86400, now()]);
+      keys.push(key);
+    }
+    // Target this report even if unrelated callback jobs are pending.
+    await drain(keys);
+    const records = await redis(["MGET", ...keys]) as (string | null)[];
+    return records.every(raw => raw && (JSON.parse(raw) as Job).status === "sent");
+  }
+  async function drain(selectedKeys?: string[]) {
     // Acquire credentials before claiming jobs: authentication outages remain recoverable.
-    const jobs = await redis(["ZRANGE", queue(), 0, RULES.length + 1]) as string[];
+    const jobs = selectedKeys ?? await redis(["ZRANGE", queue(), 0, RULES.length + 1]) as string[];
     if (!jobs.length) return;
     const bearer = await accessToken();
     for (const key of jobs) {
@@ -268,5 +295,9 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
       request.headers.get("authorization") || "", `Bearer ${env.NAVERWORKS_CHANNEL_SYNC_SECRET}`,
     );
   }
-  return { accept, drain, authorizedRetry, authorizedChannelSync, channelIds };
+  function authorizedDigest(request: Request) {
+    const authorization = request.headers.get("authorization") || "";
+    return [env.CRON_SECRET, env.NAVERWORKS_DIGEST_SECRET].some(secret => !!secret && safeEqual(authorization, `Bearer ${secret}`));
+  }
+  return { accept, drain, authorizedRetry, authorizedChannelSync, channelIds, readCalendar, sendDigest, authorizedDigest };
 }

@@ -76,6 +76,12 @@ function fixture(overrides = {}) {
     if (url.startsWith('https://www.worksapis.com/v1.0/users/calendar-owner/calendars/office-calendar/events')) {
       assert.equal(options.headers.Authorization, 'Bearer mock-access');
       if (state.calendarMode === 'forbidden') return new Response(null, {status:403});
+      if (url.includes('?')) {
+        const query=new URL(url).searchParams;
+        assert.ok(query.get('fromDateTime').endsWith('Z'));
+        assert.ok(query.get('untilDateTime').endsWith('Z'));
+        return Response.json({events:[...calendarEvents.values()].map(entry=>({eventComponents:[entry]}))});
+      }
       if (options.method === 'GET') {
         const entry = calendarEvents.get(url.split('/').at(-1));
         return entry ? Response.json({eventComponents:[entry]}) : new Response(null,{status:404});
@@ -332,6 +338,37 @@ for(const mode of ['forbidden','reject','unconfigured']) test(`calendar failure 
   assert.equal(f.calendarEvents.size,0);
   assert.ok(f.delivered[0].includes('등록을 확인하지 못했습니다.'));
   assert.ok(!f.delivered[0].includes('등록했습니다.'));
+});
+
+test('calendar digest reads the configured calendar and sends only once per Seoul date across instances',async()=>{
+  const settings={...calendarConfig,NAVERWORKS_DIGEST_CHANNEL_ID:'room-a',CRON_SECRET:'cron-secret'};
+  const f=fixture(settings);
+  f.calendarEvents.set('office-1',{eventId:'office-1',summary:'사무소 업무',start:{date:'2026-12-03'}});
+  const events=await f.bot.readCalendar('2026-12-02T15:00:00Z','2026-12-10T15:00:00Z');
+  assert.equal(events[0].summary,'사무소 업무');
+  assert.equal(f.bot.authorizedDigest(new Request('https://sooplaw.com')),false);
+  assert.equal(f.bot.authorizedDigest(new Request('https://sooplaw.com',{headers:{Authorization:'Bearer cron-secret'}})),true);
+  assert.equal(await f.bot.sendDigest('2026-12-03',['사무소 일정 요약']),true);
+  const restarted=createBot({...env,...settings},f.http,()=>instant);
+  assert.equal(await restarted.sendDigest('2026-12-03',['변경된 일정 요약']),true);
+  assert.deepEqual(f.delivered,['사무소 일정 요약']);
+  assert.equal(await restarted.sendDigest('2026-12-04',['다음 날 일정']),true);
+  assert.deepEqual(f.delivered,['사무소 일정 요약','다음 날 일정']);
+});
+
+test('calendar query failures do not turn into an empty successful report',async()=>{
+  const f=fixture(calendarConfig); f.state.calendarMode='forbidden';
+  await assert.rejects(f.bot.readCalendar('2026-12-02T15:00:00Z','2026-12-10T15:00:00Z'));
+  assert.equal(f.delivered.length,0);
+});
+
+test('digest rejection can be retried but an uncertain send never claims success or sends twice',async()=>{
+  const f=fixture({...calendarConfig,NAVERWORKS_DIGEST_CHANNEL_ID:'room-a'});
+  f.state.mode='reject'; assert.equal(await f.bot.sendDigest('2026-12-03',['요약']),false);
+  f.state.mode='ok'; assert.equal(await f.bot.sendDigest('2026-12-03',['요약']),true);
+  f.state.mode='timeout'; assert.equal(await f.bot.sendDigest('2026-12-04',['내일']),false);
+  f.state.mode='ok'; assert.equal(await f.bot.sendDigest('2026-12-04',['내일']),false);
+  assert.deepEqual(f.delivered,['요약','요약','내일']);
 });
 
 test('callback route acknowledges only after persistence, then schedules background delivery', async () => {
