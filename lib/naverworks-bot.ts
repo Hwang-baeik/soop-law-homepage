@@ -12,24 +12,30 @@ const CHANNEL_ID_COMMAND = "#채널ID";
 export const WELCOME = "업무 안내 봇입니다. 아래 키워드가 포함된 메시지를 보내면 다음 할 일을 안내합니다.\n\n"
   + RULES.map(([keyword, reply]) => `${keyword}\n→ ${reply}`).join("\n\n")
   + `\n\n${CHANNEL_ID_COMMAND}\n→ 현재 메시지방의 채널 ID를 알려드립니다.`
-  + "\n\n#일정\n2026-12-04 13시 : 애드럼 날인\n→ [사무소 일정]에 둘째 줄 전체를 제목으로 등록합니다. (한국 시간)"
+  + "\n\n#일정\n2026-12-04 13시 : 애드럼 날인\n→ [사무소 일정]에 둘째 줄 전체를 제목으로 등록합니다. (한국 시간)\n시간 없이 ‘2026-12-04 : 애드럼 날인’으로 보내면 종일 일정으로 등록합니다."
   + "\n\n이 안내는 대화방별 최초 1회만 발송합니다.";
 
 type Environment = Record<string, string | undefined>;
 type Event = { type: string; issuedTime: string; source: { channelId?: string; userId?: string }; content?: { type?: string; text?: string } };
-type CalendarEntry = { eventId: string; summary: string; start: { dateTime: string; timeZone: string } };
+type CalendarTime = { date: string; dateTime?: never; timeZone?: never } | { date?: never; dateTime: string; timeZone: string };
+type CalendarEntry = { eventId: string; summary: string; start: CalendarTime; end?: CalendarTime };
 type Job = { channelId: string; text: string; kind: "welcome" | "message"; status: "pending" | "sending" | "sent" | "uncertain"; calendar?: CalendarEntry };
-const CALENDAR_HELP = "일정을 아래 형식으로 보내주세요. (한국 시간, 제목은 200자 이내)\n#일정\n2026-12-04 13시 : 애드럼 날인\n분은 13시 30분 또는 13:30으로 입력할 수 있습니다.";
+const CALENDAR_HELP = "일정을 아래 형식으로 보내주세요. (한국 시간, 제목은 200자 이내)\n#일정\n2026-12-04 13시 : 애드럼 날인\n분은 13시 30분 또는 13:30으로 입력할 수 있습니다.\n시간 없이 ‘2026-12-04 : 애드럼 날인’으로 보내면 종일 일정으로 등록합니다.";
 
 export function parseCalendarCommand(text: string): Omit<CalendarEntry, "eventId"> | undefined {
   const lines = text.trim().split(/\r?\n/).map(line => line.trim());
   if (lines.length !== 2 || lines[0] !== "#일정" || lines[1].length > 200) return;
-  const match = lines[1].match(/^(\d{4}-\d{2}-\d{2})[ \t]+(?:(\d{1,2})시(?:[ \t]*(\d{1,2})분)?|(\d{1,2}):(\d{2}))[ \t]*[:：][ \t]*(\S.*)$/u);
+  const match = lines[1].match(/^(\d{4}-\d{2}-\d{2})(?:[ \t]+(?:(\d{1,2})시(?:[ \t]*(\d{1,2})분)?|(\d{1,2}):(\d{2})))?[ \t]*[:：][ \t]*(\S.*)$/u);
   if (!match) return;
   const [, date, hourKorean, minuteKorean, hourClock, minuteClock] = match;
   const hour = Number(hourKorean ?? hourClock), minute = Number(minuteKorean ?? minuteClock ?? 0);
   const parsedDate = new Date(`${date}T00:00:00Z`);
   if (date < "1900-01-01" || !Number.isFinite(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== date || hour > 23 || minute > 59) return;
+  if (hourKorean === undefined && hourClock === undefined) {
+    // All-day event end dates are exclusive: next day means exactly one day.
+    const nextDate = new Date(parsedDate.getTime() + 86400000).toISOString().slice(0, 10);
+    return { summary: lines[1], start: { date }, end: { date: nextDate } };
+  }
   return { summary: lines[1], start: { dateTime: `${date}T${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}:00`, timeZone: "Asia/Seoul" } };
 }
 export class BotError extends Error {
@@ -142,7 +148,10 @@ export function createBot(env: Environment = process.env, http: typeof fetch = f
       if (response.status === 404) return false;
       if (!response.ok) throw new BotError(`calendar_lookup_${response.status}`);
       const data = await response.json();
-      if (!data.eventComponents?.some((item: CalendarEntry) => item.eventId === entry.eventId && item.summary === entry.summary && item.start?.dateTime === entry.start.dateTime && item.start?.timeZone === entry.start.timeZone)) throw new BotError("calendar_event_mismatch");
+      if (!data.eventComponents?.some((item: CalendarEntry) => item.eventId === entry.eventId && item.summary === entry.summary
+        && (entry.start.date !== undefined
+          ? item.start?.date === entry.start.date && item.end?.date === entry.end?.date
+          : item.start?.dateTime === entry.start.dateTime && item.start?.timeZone === entry.start.timeZone))) throw new BotError("calendar_event_mismatch");
       return true;
     };
     // A stable event ID lets retries reconcile a creation whose response was lost.

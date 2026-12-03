@@ -268,6 +268,23 @@ test('calendar command preserves the entire title and registers Korean local tim
   assert.deepEqual(f.delivered,['2026-12-04 13시 : 애드럼 날인\n[사무소 일정] 캘린더에 등록했습니다.']);
 });
 
+for (const [date,nextDate] of [['2026-12-04','2026-12-05'],['2026-12-31','2027-01-01'],['2028-02-29','2028-03-01']]) test(`date without time creates one all-day event: ${date}`,async()=>{
+  const f=fixture(calendarConfig), title=`${date} : 애드럼 날인`, data=event(`#일정\n${title}`);
+  f.state.calendarMode='timeout';
+  await f.bot.accept(request(data)); await f.bot.accept(request(data)); await f.bot.drain();
+  assert.equal(f.calendarPosts.length,1);
+  assert.equal(f.calendarPosts[0].summary,title);
+  assert.deepEqual(f.calendarPosts[0].start,{date});
+  assert.deepEqual(f.calendarPosts[0].end,{date:nextDate});
+  assert.deepEqual(f.delivered,[`${title}\n[사무소 일정] 캘린더에 등록했습니다.`]);
+});
+
+test('explicit midnight is still a timed event',()=>{
+  const entry=parseCalendarCommand('#일정\n2026-12-04 00:00 : 자정 업무');
+  assert.deepEqual(entry.start,{dateTime:'2026-12-04T00:00:00',timeZone:'Asia/Seoul'});
+  assert.equal(entry.end,undefined);
+});
+
 for (const time of ['13시 30분', '13:30']) test(`calendar accepts minutes: ${time}`, () => {
   const title = `2026-12-04 ${time} : 애드럼 날인`;
   const entry = parseCalendarCommand(`#일정\r\n${title}`);
@@ -275,7 +292,7 @@ for (const time of ['13시 30분', '13:30']) test(`calendar accepts minutes: ${t
   assert.equal(entry.start.dateTime,'2026-12-04T13:30:00');
 });
 
-for(const line of ['2026-02-30 13시 : 업무','2026-12-04 24시 : 업무','2026-12-04 13:60 : 업무','2026-12-04 13시 : ','2026-12-04 13시 : 업무\n다른 일정','2026-12-04 13시 : '+ '가'.repeat(200)]) {
+for(const line of ['2026-02-30 : 업무','2026-12-04 : ','2026-02-30 13시 : 업무','2026-12-04 24시 : 업무','2026-12-04 13:60 : 업무','2026-12-04 13시 : ','2026-12-04 13시 : 업무\n다른 일정','2026-12-04 13시 : '+ '가'.repeat(200)]) {
   test(`invalid calendar input does not create an event: ${line.slice(0,30)}`,async()=>{
     const f=fixture(calendarConfig);
     await f.bot.accept(request(event('#일정\n'+line))); await f.bot.drain();
