@@ -1,6 +1,6 @@
 {
   "crons": [
     { "path": "/api/term-notices/automatic", "schedule": "0 0 * * *" },
-    { "path": "/api/naverworks/digest", "schedule": "30 23 * * *" }
+    { "path": "/api/naverworks/digest", "schedule": "30 23 * * 0-4" }
   ]
 }
