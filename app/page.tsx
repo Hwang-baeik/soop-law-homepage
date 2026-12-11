@@ -11,6 +11,11 @@ import {
 import { Card, CardContent } from "../components/ui/card";
 import { ManagedCompanyCount } from "../components/managed-company-count";
 import Link from "next/link";
+import { LecturePoster } from "../components/lecture-poster";
+
+export const metadata = {
+  description: "서울 성수동 숲 법무사 사무소의 등기·민사 업무와 김지안 법무사의 법무사 시험 강의(민사집행법, 공탁법, 민사사건관련 서류의 작성)를 소개합니다.",
+};
 
 
 const office = {
@@ -332,6 +337,11 @@ export default function SoopLawOfficeHomepage() {
               </CardContent>
             </Card>
           </div>
+        </section>
+        <section id="lectures" className={sectionShell + " py-12 text-soop-forest"}>
+          <h2 className={sectionHeading}>김지안 법무사의 법무사 시험 강의</h2>
+          <p className="mt-4 leading-relaxed break-keep">숲 법무사 사무소의 김지안 법무사는 법무사 시험을 준비하는 수험생에게 1차 과목인 민사집행법과 공탁법, 2차 과목인 민사사건관련 서류의 작성을 강의합니다.</p>
+          <LecturePoster />
         </section>
       </main>
 
