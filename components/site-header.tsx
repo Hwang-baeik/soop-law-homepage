@@ -10,6 +10,7 @@ import { clearSession, getSession, rest, signOut } from "../lib/supabase-browser
 type UserRole = "admin" | "staff" | "client" | null;
 
 const navigation = [
+  { label: "사무소 소개", href: "/about" },
   { label: "업무분야", href: "/#services" },
   { label: "실무자료실", href: "/board" },
   { label: "오시는 길", href: "/#location" },
