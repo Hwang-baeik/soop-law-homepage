@@ -1,15 +1,13 @@
 "use client";
 
-import {usePathname} from "next/navigation";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { getSession, rest } from "../lib/supabase-browser";
 
 type StaffPermission = { can_manage_deadlines: boolean; is_active: boolean };
 
-export const adminLinks = [
-  ["홈", "/admin"],
-  ["회원관리", "/admin/members"],
+const adminLinks = [
+  ["회원관리", "/admin"],
   ["회원-회사 연결", "/admin/access"],
   ["직원관리", "/admin/staff"],
   ["회사관리", "/admin/companies"],
@@ -22,7 +20,6 @@ export const adminLinks = [
 ] as const;
 
 export function AdminNav() {
-  const pathname=usePathname();
   const [role, setRole] = useState<"admin" | "staff" | null>(null);
   const [staffPermission, setStaffPermission] = useState<StaffPermission | null>(null);
 
@@ -52,14 +49,12 @@ export function AdminNav() {
     ? adminLinks
     : role === "staff" && staffPermission?.is_active
       ? ([
-          ["홈", "/admin"],
           ["회사관리", "/admin/companies"],
           ["견적서 자동작성", "/admin/estimates"],
           ...(staffPermission.can_manage_deadlines ? [["기한관리", "/admin/deadlines"], ["임기 만료 안내", "/admin/term-notices"]] as const : []),
         ] as const)
       : [];
 
-  if(pathname==="/admin") return null;
   return (
     <div className="sticky top-0 z-40 border-b border-stone-200 bg-white/95 px-4 py-3 backdrop-blur">
       <nav className="mx-auto flex max-w-5xl flex-wrap items-center gap-2">
