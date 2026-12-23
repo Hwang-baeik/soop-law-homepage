@@ -54,7 +54,7 @@ export default function LoginPage() {
         const factors = await listMfaFactors(session.access_token);
         if (factors.some((factor) => factor.status === "verified")) router.push("/admin/security?challenge=1");
         else router.push("/admin");
-      } else if (profile.role === "staff") router.push("/admin/companies");
+      } else if (profile.role === "staff") router.push("/admin");
       else router.push("/mypage");
     } catch (error) {
       const detail = error instanceof Error ? error.message : "로그인 중 오류가 발생했습니다.";

@@ -125,6 +125,17 @@ async function sendMail(db: Awaited<ReturnType<typeof authorize>>, company: Noti
   const payload = { from: `숲 법무사 사무소 <${noticeSender}>`, to: [contact.value], replyTo: noticeSender, subject: mail.subject, text: mail.text };
   const { data, error } = await new Resend(process.env.RESEND_API_KEY).emails.send(payload, { idempotencyKey: `term-notice/${digest([company.id, payload])}` });
   if (error || !data?.id) throw new ApiError(502, "메일 발송 접수를 확인하지 못했습니다. 같은 내용으로 다시 시도해 주세요.");
+  // Never retry a successful send because the follow-up log failed.
+  try {
+    for (const day of new Set(company!.officers.map(o => o.target_date))) {
+      await db("rpc/record_erp_followup", { method: "POST", body: JSON.stringify({
+        p_company: mail.companyId, p_kind: "officer", p_day: day, p_stage: "mail",
+        p_next: null, p_memo: "임기 안내 메일 접수", p_previous: null,
+      }) });
+    }
+  } catch {
+    return { message: "발송 접수 완료. 홈 연락 이력 일부를 저장하지 못했습니다. 재발송 없이 이력을 확인해 주세요.", id: data.id };
+  }
   return { message: "메일 서비스에 발송이 접수되었습니다. 실제 도착·열람 여부는 별도 확인이 필요합니다.", id: data.id };
 }
 

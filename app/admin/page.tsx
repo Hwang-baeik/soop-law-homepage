@@ -1,340 +1,573 @@
 "use client";
+import Link from "next/link";
+import Image from "next/image";
+import { useEffect, useState, useMemo, useRef } from "react";
+import {
+  ArrowRight,
+  ArrowUpRight,
+  BellRing,
+  Building2,
+  CalendarClock,
+  CalendarDays,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  FilePenLine,
+  House,
+  LayoutGrid,
+  Mail,
+  Search,
+  Sheet,
+  UserRound,
+  UsersRound,
+} from "lucide-react";
+import { adminLinks } from "../../components/admin-nav";
+import { getSession, rest, signOut } from "../../lib/supabase-browser";
+import {
+  dashboard,
+  firms,
+  labels,
+  records,
+  type Task,
+  type HomeData,
+} from "../../lib/erp-home";
+import { seoulToday } from "../../lib/term-notices";
+import { Followup } from "./followup";
+import "./home.css";
 
-import { FormEvent, useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import { AccountShell, fieldClassName, primaryButtonClassName } from "../../components/account-shell";
-import { PASSWORD_PATTERN } from "../../lib/member-types";
-import { getSession, rest, signUp } from "../../lib/supabase-browser";
-
-type MemberRow = {
-  user_id: string;
-  email: string;
-  display_name: string;
-  phone: string;
-  profile_role: "admin" | "staff" | "client";
-  profile_status: "pending" | "approved" | "rejected" | "suspended";
-  created_at: string;
-  company_id: string | null;
-  company_name: string | null;
-  member_role: "owner" | "manager" | "member" | null;
-  can_view_company: boolean | null;
-  can_view_documents: boolean | null;
-  can_upload_registry: boolean | null;
-  is_active: boolean | null;
-};
-
-type Company = {
-  id: string;
-  name: string;
-  corporate_registration_number: string;
-};
-
-function roleLabel(role: MemberRow["member_role"]) {
-  if (role === "owner") return "소유주";
-  if (role === "manager") return "관리권한";
-  if (role === "member") return "하위 멤버";
-  return "회사 미지정";
-}
-
-function statusLabel(status: MemberRow["profile_status"]) {
-  if (status === "approved") return "승인";
-  if (status === "rejected") return "거절";
-  if (status === "suspended") return "정지";
-  return "승인 대기";
-}
-
-export default function AdminPage() {
-  const router = useRouter();
-  const [members, setMembers] = useState<MemberRow[]>([]);
-  const [companies, setCompanies] = useState<Company[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [working, setWorking] = useState("");
-  const [message, setMessage] = useState("");
-
-  const loadData = useCallback(async () => {
-    const session = getSession();
-    if (!session) {
-      router.replace("/login");
-      return;
-    }
-
-    try {
-      setLoading(true);
-      const profileResponse = await rest(
-        `profiles?id=eq.${encodeURIComponent(session.user.id)}&select=role,status`,
-        session.access_token,
-      );
-      if (!profileResponse.ok) throw new Error("관리자 정보를 확인하지 못했습니다.");
-      const profile = (await profileResponse.json())?.[0];
-      if (!profile || profile.role !== "admin" || profile.status !== "approved") {
-        router.replace("/mypage");
-        return;
-      }
-
-      const [memberResponse, companyResponse] = await Promise.all([
-        rest("rpc/admin_list_members", session.access_token, { method: "POST", body: JSON.stringify({}) }),
-        rest("companies?select=id,name,corporate_registration_number&order=name.asc", session.access_token),
-      ]);
-      if (!memberResponse.ok) throw new Error("회원 목록을 불러오지 못했습니다.");
-      if (!companyResponse.ok) throw new Error("회사 목록을 불러오지 못했습니다.");
-
-      setMembers(await memberResponse.json());
-      setCompanies(await companyResponse.json());
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "관리자 데이터를 불러오는 중 오류가 발생했습니다.");
-    } finally {
-      setLoading(false);
-    }
-  }, [router]);
-
+function Header({ data }: { data: HomeData }) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  const links = adminLinks.filter(
+    ([, url]) =>
+      data.admin ||
+      [
+        "/admin",
+        "/admin/companies",
+        "/admin/estimates",
+        ...(data.permitted ? ["/admin/deadlines", "/admin/term-notices"] : []),
+      ].includes(url),
+  );
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
-
-  async function callRpc(name: string, payload: Record<string, unknown>) {
-    const session = getSession();
-    if (!session) throw new Error("로그인이 필요합니다.");
-    const response = await rest(`rpc/${name}`, session.access_token, {
-      method: "POST",
-      body: JSON.stringify(payload),
-    });
-    if (!response.ok) {
-      let detail = "관리자 작업을 처리하지 못했습니다.";
-      try {
-        const error = await response.json();
-        detail = error.message || error.details || detail;
-      } catch {}
-      throw new Error(detail);
+    function outside(e: MouseEvent) {
+      if (menu.current && !menu.current.contains(e.target as Node))
+        menu.current.open = false;
     }
-  }
-
-  async function setStatus(userId: string, status: "approved" | "rejected" | "suspended") {
-    try {
-      setWorking(`status-${userId}`);
-      setMessage("");
-      await callRpc("admin_set_profile_status", { target_user: userId, new_status: status });
-      setMessage(status === "approved" ? "회원 승인이 완료되었습니다." : status === "rejected" ? "가입 신청을 거절했습니다." : "회원 이용을 정지했습니다.");
-      await loadData();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "회원 상태 변경 중 오류가 발생했습니다.");
-    } finally {
-      setWorking("");
-    }
-  }
-
-  function updateAccessRow(index: number, patch: Partial<MemberRow>) {
-    setMembers((current) => current.map((row, rowIndex) => rowIndex === index ? { ...row, ...patch } : row));
-  }
-
-  async function saveAccess(row: MemberRow) {
-    if (!row.company_id || !row.member_role) return;
-    try {
-      setWorking(`access-${row.user_id}-${row.company_id}`);
-      setMessage("");
-      await callRpc("admin_set_company_access", {
-        target_user: row.user_id,
-        target_company: row.company_id,
-        target_member_role: row.member_role,
-        allow_view_company: Boolean(row.can_view_company),
-        allow_view_documents: Boolean(row.can_view_documents),
-        allow_upload_registry: false,
-      });
-      setMessage("회사별 권한을 저장했습니다.");
-      await loadData();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "권한 저장 중 오류가 발생했습니다.");
-    } finally {
-      setWorking("");
-    }
-  }
-
-  async function revokeAccess(row: MemberRow) {
-    if (!row.company_id) return;
-    try {
-      setWorking(`revoke-${row.user_id}-${row.company_id}`);
-      setMessage("");
-      await callRpc("admin_revoke_company_access", {
-        target_user: row.user_id,
-        target_company: row.company_id,
-      });
-      setMessage("회사 접근권한을 해제했습니다. 회사 데이터와 문서는 삭제되지 않습니다.");
-      await loadData();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "접근권한 해제 중 오류가 발생했습니다.");
-    } finally {
-      setWorking("");
-    }
-  }
-
-  async function createSubmember(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const formElement = event.currentTarget;
-    const data = new FormData(formElement);
-    const displayName = String(data.get("displayName") ?? "").trim();
-    const phone = String(data.get("phone") ?? "").trim();
-    const email = String(data.get("email") ?? "").trim();
-    const password = String(data.get("password") ?? "");
-    const passwordConfirm = String(data.get("passwordConfirm") ?? "");
-    const companyId = String(data.get("companyId") ?? "");
-    const memberRole = String(data.get("memberRole") ?? "member");
-    const canViewCompany = data.get("canViewCompany") === "on";
-    const canViewDocuments = data.get("canViewDocuments") === "on";
-    const canUploadRegistry = false;
-
-    if (!PASSWORD_PATTERN.test(password)) {
-      setMessage("초기 비밀번호는 영문, 숫자, 특수문자를 포함하여 12자리 이상이어야 합니다.");
-      return;
-    }
-    if (password !== passwordConfirm) {
-      setMessage("초기 비밀번호와 비밀번호 확인이 일치하지 않습니다.");
-      return;
-    }
-    if (!companyId) {
-      setMessage("하위 멤버가 소속될 회사를 선택해 주세요.");
-      return;
-    }
-
-    try {
-      setWorking("create-submember");
-      setMessage("");
-      const result = await signUp(email, password, { display_name: displayName, phone });
-      const userId = result.user?.id;
-      if (!userId) throw new Error("새 회원 계정 ID를 확인하지 못했습니다.");
-      if (Array.isArray(result.user?.identities) && result.user?.identities?.length === 0) {
-        throw new Error("이미 가입된 이메일일 수 있습니다. 기존 회원 목록에서 권한을 부여해 주세요.");
-      }
-
-      await callRpc("admin_provision_submember", {
-        target_user: userId,
-        target_company: companyId,
-        target_member_role: memberRole,
-        allow_view_company: canViewCompany,
-        allow_view_documents: canViewDocuments,
-        allow_upload_registry: canUploadRegistry,
-      });
-
-      formElement.reset();
-      setMessage("하위 멤버 계정을 생성했습니다. 사용자는 이메일 확인 후 초기 비밀번호로 로그인하고 새 비밀번호로 변경해야 합니다.");
-      await loadData();
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "하위 멤버 생성 중 오류가 발생했습니다.");
-    } finally {
-      setWorking("");
-    }
-  }
-
-  const pendingUsers = members.filter((row, index, all) => row.profile_status === "pending" && all.findIndex((item) => item.user_id === row.user_id) === index);
-
+    document.addEventListener("click", outside);
+    return () => document.removeEventListener("click", outside);
+  }, []);
   return (
-    <AccountShell title="관리자 · 회원관리" description="가입 승인, 하위 멤버 생성, 회사별 권한을 관리합니다.">
-      {message && <p className="mb-6 rounded-xl bg-stone-100 p-4 text-sm leading-6 text-stone-700">{message}</p>}
-
-      <section className="mb-8 overflow-hidden rounded-2xl border border-stone-200 bg-white">
-        <div className="border-b border-stone-200 bg-stone-50 p-5">
-          <h2 className="text-lg font-extrabold text-stone-950">가입 승인 대기</h2>
-          <p className="mt-1 text-sm text-stone-500">외부에서 가입 신청한 회원을 승인하거나 거절합니다.</p>
-        </div>
-        {loading ? (
-          <p className="p-5 text-sm text-stone-500">회원 정보를 불러오는 중입니다.</p>
-        ) : pendingUsers.length === 0 ? (
-          <p className="p-5 text-sm text-stone-500">현재 승인 대기 회원이 없습니다.</p>
-        ) : (
-          <div className="divide-y divide-stone-100">
-            {pendingUsers.map((member) => (
-              <div key={member.user_id} className="grid gap-4 p-5 md:grid-cols-[1fr_auto] md:items-center">
-                <div>
-                  <p className="font-bold text-stone-950">{member.display_name || "이름 미입력"}</p>
-                  <p className="mt-1 text-sm text-stone-600">{member.email} · {member.phone || "연락처 없음"}</p>
-                  <p className="mt-1 text-sm text-stone-500">{member.company_name || "회사 미지정"} · {roleLabel(member.member_role)}</p>
-                </div>
-                <div className="flex gap-2">
-                  <button disabled={working === `status-${member.user_id}`} onClick={() => void setStatus(member.user_id, "approved")} className="rounded-lg bg-emerald-900 px-4 py-2 text-sm font-bold text-white disabled:opacity-40">승인</button>
-                  <button disabled={working === `status-${member.user_id}`} onClick={() => void setStatus(member.user_id, "rejected")} className="rounded-lg border border-stone-300 px-4 py-2 text-sm font-bold disabled:opacity-40">거절</button>
-                </div>
-              </div>
-            ))}
+    <>
+      <header>
+        <div className="wrap mast flex spread">
+          <div className="flex">
+            <Link href="/">
+              <Image
+                className="logo"
+                src="/soop-logo-horizontal.png"
+                width={177}
+                height={48}
+                alt="숲 법무사 사무소"
+                style={{ height: "auto" }}
+              />
+            </Link>
+            <span className="bar" />
+            <span className="brand">사무소 ERP</span>
           </div>
-        )}
-      </section>
-
-      <section className="mb-8 rounded-2xl border border-stone-200 bg-white p-5">
-        <h2 className="text-lg font-extrabold text-stone-950">하위 멤버 신규 생성</h2>
-        <p className="mt-1 text-sm leading-6 text-stone-500">회사별 최소 권한만 부여합니다. 삭제 권한은 하위 멤버에게 부여되지 않습니다.</p>
-        <form onSubmit={createSubmember} className="mt-5 grid gap-4 md:grid-cols-2">
-          <label className="grid gap-2 text-sm font-semibold">이름<input name="displayName" required className={fieldClassName} /></label>
-          <label className="grid gap-2 text-sm font-semibold">연락처<input name="phone" required type="tel" className={fieldClassName} /></label>
-          <label className="grid gap-2 text-sm font-semibold md:col-span-2">이메일<input name="email" required type="email" className={fieldClassName} autoComplete="off" /></label>
-          <label className="grid gap-2 text-sm font-semibold">초기 비밀번호<input name="password" required type="password" className={fieldClassName} autoComplete="new-password" placeholder="영문·숫자·특수문자 포함 8자리 이상" /></label>
-          <label className="grid gap-2 text-sm font-semibold">초기 비밀번호 확인<input name="passwordConfirm" required type="password" className={fieldClassName} autoComplete="new-password" /></label>
-          <label className="grid gap-2 text-sm font-semibold">소속 회사
-            <select name="companyId" required className={fieldClassName} defaultValue="">
-              <option value="" disabled>회사를 선택하세요</option>
-              {companies.map((company) => <option key={company.id} value={company.id}>{company.name} ({company.corporate_registration_number})</option>)}
-            </select>
-          </label>
-          <label className="grid gap-2 text-sm font-semibold">회사 내 지위
-            <select name="memberRole" className={fieldClassName} defaultValue="member">
-              <option value="member">하위 멤버</option>
-              <option value="manager">관리권한</option>
-              <option value="owner">소유주</option>
-            </select>
-          </label>
-          <div className="md:col-span-2 grid gap-3 rounded-2xl bg-stone-50 p-4 text-sm">
-            <label className="flex items-center gap-3 font-semibold"><input name="canViewCompany" type="checkbox" defaultChecked /> 회사 정보 조회</label>
-            <label className="flex items-center gap-3 font-semibold"><input name="canViewDocuments" type="checkbox" defaultChecked /> 자료 요청 (소유주·관리권한)</label>
-
-            <p className="text-xs leading-5 text-stone-500">회사·문서·회원 삭제 권한은 체크 항목과 무관하게 관리자에게만 유지됩니다.</p>
+          <div className="flex">
+            <button
+              className="tag"
+              onClick={async () => {
+                try {
+                  await signOut();
+                } finally {
+                  location.replace("/login");
+                }
+              }}
+            >
+              로그아웃
+            </button>
+            <span className="bar" />
+            <a href="/account-settings" className="avatar" aria-label="내 계정">
+              <UserRound />
+            </a>
+            <b className="who">{data.admin ? "관리자" : "직원"}</b>
           </div>
-          <button disabled={working === "create-submember"} className={`${primaryButtonClassName} md:col-span-2`}>{working === "create-submember" ? "계정 생성 중..." : "하위 멤버 계정 생성"}</button>
-        </form>
-      </section>
-
-      <section className="overflow-hidden rounded-2xl border border-stone-200 bg-white">
-        <div className="border-b border-stone-200 bg-stone-50 p-5">
-          <h2 className="text-lg font-extrabold text-stone-950">전체 회원 및 회사별 권한</h2>
-          <p className="mt-1 text-sm text-stone-500">권한 해제는 데이터 삭제가 아니라 해당 회원의 접근만 중단합니다.</p>
         </div>
-        {members.length === 0 && !loading ? <p className="p-5 text-sm text-stone-500">등록된 회원이 없습니다.</p> : null}
-        <div className="divide-y divide-stone-100">
-          {members.map((member, index) => (
-            <div key={`${member.user_id}-${member.company_id ?? "none"}-${index}`} className="p-5">
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                  <p className="font-bold text-stone-950">{member.display_name || "이름 미입력"} <span className="ml-2 text-xs font-semibold text-stone-500">{statusLabel(member.profile_status)}</span></p>
-                  <p className="mt-1 text-sm text-stone-600">{member.email} · {member.company_name || "회사 미지정"}</p>
-                </div>
-                {member.profile_role !== "admin" && member.profile_status === "approved" ? (
-                  <button onClick={() => void setStatus(member.user_id, "suspended")} className="rounded-lg border border-red-200 px-3 py-2 text-xs font-bold text-red-800">이용 정지</button>
-                ) : null}
-              </div>
-
-              {member.company_id && member.member_role ? (
-                <div className="mt-4 grid gap-3 rounded-2xl bg-stone-50 p-4 lg:grid-cols-[180px_1fr_auto] lg:items-center">
-                  <select value={member.member_role} onChange={(event) => updateAccessRow(index, { member_role: event.target.value as MemberRow["member_role"] })} className={fieldClassName}>
-                    <option value="owner">소유주</option>
-                    <option value="manager">관리권한</option>
-                    <option value="member">하위 멤버</option>
-                  </select>
-                  <div className="flex flex-wrap gap-4 text-sm">
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={Boolean(member.can_view_company)} onChange={(event) => updateAccessRow(index, { can_view_company: event.target.checked })} />회사 조회</label>
-                    <label className="flex items-center gap-2"><input type="checkbox" checked={Boolean(member.can_view_documents)} onChange={(event) => updateAccessRow(index, { can_view_documents: event.target.checked })} />자료 요청</label>
-
-                    <span className="font-semibold text-stone-500">{member.is_active ? "접근 활성" : "접근 해제"}</span>
-                  </div>
-                  <div className="flex gap-2">
-                    <button disabled={working === `access-${member.user_id}-${member.company_id}`} onClick={() => void saveAccess(member)} className="rounded-lg bg-emerald-900 px-3 py-2 text-xs font-bold text-white disabled:opacity-40">권한 저장</button>
-                    <button disabled={working === `revoke-${member.user_id}-${member.company_id}`} onClick={() => void revokeAccess(member)} className="rounded-lg border border-stone-300 px-3 py-2 text-xs font-bold disabled:opacity-40">접근 해제</button>
-                  </div>
-                </div>
-              ) : null}
+      </header>
+      <nav>
+        <div className="wrap">
+          <a className="chosen" href="/admin">
+            <House /> 홈
+          </a>
+          <a href="/admin/companies">
+            <Building2 /> 회사관리
+          </a>
+          {data.permitted && (
+            <>
+              <a href="/admin/deadlines">
+                <CalendarDays /> 기한관리
+              </a>
+              <a className="wide" href="/admin/term-notices">
+                <Mail /> 임기 만료 안내
+              </a>
+            </>
+          )}
+          <a className="wide" href="/admin/estimates">
+            <FilePenLine /> 견적서 작성
+          </a>
+          {data.admin && (
+            <a className="wide" href="/admin/data">
+              <Sheet /> 엑셀 관리
+            </a>
+          )}
+          <details ref={menu}>
+            <summary>
+              <LayoutGrid /> 전체 메뉴 <ChevronDown />
+            </summary>
+            <div>
+              {links.map(([name, url]) => (
+                <a key={url} href={url}>
+                  {name} ↗
+                </a>
+              ))}
             </div>
-          ))}
+          </details>
         </div>
-      </section>
-
-      <div className="mt-6 rounded-xl bg-emerald-50 p-4 text-sm leading-6 text-emerald-950">
-        안전장치: 일반 회원은 자신의 승인상태·관리자 역할을 변경할 수 없고, 하위 멤버는 회사/문서/회원 삭제 권한을 갖지 않습니다. 관리자 권한 변경과 접근 해제 이력은 별도 감사 로그에 기록됩니다.
+      </nav>
+    </>
+  );
+}
+function badge(g: Task) {
+  if (g.due) return "재연락";
+  if (g.kind === "review") return "원본 대조";
+  if (g.kind === "agm") return g.gap <= 0 ? "미확정" : "준비 예정";
+  return g.gap < 0 ? -g.gap + "일 경과" : g.gap ? "D-" + g.gap : "오늘";
+}
+const dot = (s: string) => s.replaceAll("-", ".");
+function Board({
+  data,
+  today,
+  reload,
+}: {
+  data: HomeData;
+  today: string;
+  reload: () => void;
+}) {
+  const { lists, priority, future } = useMemo(
+    () => dashboard(data, today),
+    [data, today],
+  );
+  const [mode, setMode] = useState(1);
+  const [term, search] = useState("");
+  const [date, filter] = useState("");
+  const [limit, more] = useState(10);
+  const [message, notify] = useState("");
+  useEffect(() => {
+    if (!message) return;
+    const timer = setTimeout(() => notify(""), 4000);
+    return () => clearTimeout(timer);
+  }, [message]);
+  const [task, select] = useState<Task | null>(null);
+  const prep = future
+    ? Number(future.slice(5, 7)) + "월 주총 준비 알림"
+    : "주총 준비 예정";
+  const headings = [
+    "경과한 임기 확인",
+    "45일 내 임기 만료 예정",
+    "정기주총일 미확정",
+    prep,
+    "46~90일 내 임기 만료",
+    "오늘 연락할 고객",
+    "재연락 도래",
+    "수임 대기",
+    "이번 달 수임",
+    "권리·기타 기한",
+    "연락·수임 이력",
+    "전체 일정",
+  ];
+  const cards = [
+    {
+      name: "기한 경과",
+      info: "중임·퇴임 처리 여부 확인",
+      color: "red",
+      Icon: CircleAlert,
+    },
+    {
+      name: "45일 내 임기 만료",
+      info:
+        "이 중 30일 이내 " + firms(lists[1].filter((g) => g.gap <= 30)) + "곳",
+      color: "green",
+      Icon: CalendarClock,
+    },
+    {
+      name: "주총일 확인 필요",
+      info: "준비일 도래 · 일자 미확정",
+      color: "orange",
+      Icon: UsersRound,
+    },
+    {
+      name: prep,
+      info: future ? dot(future) + " 알림 예정" : "예약된 알림 없음",
+      color: "blue",
+      Icon: BellRing,
+    },
+  ];
+  function choose(i: number, d = "") {
+    setMode(i);
+    search("");
+    more(10);
+    filter(d);
+    if (d || i === 4)
+      document.getElementById("heading")?.scrollIntoView({ block: "center" });
+  }
+  const rows = lists[mode].filter(
+    (g) =>
+      (!date || g.day === date) &&
+      g.company_name.toLowerCase().includes(term.trim().toLowerCase()),
+  );
+  const agenda = [3, 1, 4, 9]
+    .flatMap((i) =>
+      Array.from(
+        new Set(lists[i].filter((g) => g.gap >= 0).map((g) => g.day)),
+        (day) => ({ day, i, group: lists[i].filter((g) => g.day === day) }),
+      ),
+    )
+    .sort((a, b) => a.day.localeCompare(b.day))
+    .slice(0, 3);
+  const workflow = mode >= 5 && mode !== 9;
+  return (
+    <main id="main-content" className="wrap">
+      {message && (
+        <div role="status" className="saved">
+          {message}
+        </div>
+      )}
+      <div className="intro flex spread">
+        <div>
+          <h1>오늘의 업무</h1>
+          <p>
+            관리 법인 {data.count}곳의 임원 임기와 권리 행사 일정을 확인하세요.
+          </p>
+        </div>
+        <span className="date">
+          <CalendarDays />
+          {new Date(today).toLocaleDateString("ko-KR", {
+            dateStyle: "full",
+            timeZone: "Asia/Seoul",
+          })}
+        </span>
       </div>
-    </AccountShell>
+      <div className="metrics">
+        {cards.map(({ name, info, color, Icon }, i) => (
+          <button
+            key={i}
+            className={"metric " + color}
+            aria-pressed={mode === i}
+            onClick={() => choose(i)}
+          >
+            <span className="ic">
+              <Icon />
+            </span>
+            <strong>{name}</strong>
+            <div className="count">
+              <b>{firms(lists[i])}</b>
+              <span>곳</span>
+              <em>{records(lists[i])}건</em>
+            </div>
+            <small>{info}</small>
+          </button>
+        ))}
+      </div>
+      <div className="panel flow">
+        {[5, 6, 7, 8].map((i) => (
+          <button key={i} aria-pressed={mode === i} onClick={() => choose(i)}>
+            {headings[i]}{" "}
+            <b>{i === 8 ? lists[i].length + "건" : firms(lists[i]) + "곳"}</b>
+          </button>
+        ))}
+      </div>
+      <div className="grid">
+        <section className="panel">
+          <div className="paneltop flex spread">
+            <div className="flex">
+              <h2 id="heading">{headings[mode]}</h2>
+              <span className="pill">
+                {firms(rows)}곳 · {workflow ? rows.length : records(rows)}건
+              </span>
+            </div>
+            <label className="search">
+              <Search />
+              <input
+                type="search"
+                value={term}
+                onChange={(e) => {
+                  search(e.target.value);
+                  more(10);
+                }}
+                aria-label="목록에서 법인명 검색"
+                placeholder="목록에서 법인명 검색"
+              />
+            </label>
+          </div>
+          <div className="filters flex">
+            {[11, 9, 10, 4].map((i) => (
+              <button
+                key={i}
+                aria-pressed={mode === i}
+                onClick={() => choose(i)}
+              >
+                {headings[i]}
+              </button>
+            ))}
+            {date && <button onClick={() => choose(mode)}>{date} ×</button>}
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>법인명</th>
+                <th>
+                  {mode === 8
+                    ? "수임일"
+                    : mode === 2 || mode === 3
+                      ? "준비 알림일"
+                      : workflow || mode === 9
+                        ? "관리일"
+                        : "임기 관리일"}
+                </th>
+                <th>관리 항목</th>
+                <th>상태</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {rows.slice(0, limit).map((g) => (
+                <tr key={g.key} data-id={g.key} onClick={() => select(g)}>
+                  <td>
+                    <button>{g.company_name}</button>
+                  </td>
+                  <td>
+                    {dot(mode === 8 ? g.wonAt : g.day)}
+                    {g.next && <small>재연락 {dot(g.next)}</small>}
+                  </td>
+                  <td>
+                    {g.kind === "agm" ? "주총 준비 · " : ""}
+                    {g.title}
+                  </td>
+                  <td>
+                    <span
+                      className={
+                        "badge " +
+                        (g.finished
+                          ? "green"
+                          : g.due || g.gap < 0
+                            ? "red"
+                            : g.kind === "agm"
+                              ? "blue"
+                              : g.gap < 15
+                                ? "orange"
+                                : "green")
+                      }
+                    >
+                      {g.finished ? labels[g.stage] : badge(g)}
+                    </span>
+                    {!g.finished && g.stage !== "open" && (
+                      <small>{labels[g.stage]}</small>
+                    )}
+                  </td>
+                  <td>
+                    <ChevronRight />
+                  </td>
+                </tr>
+              ))}
+              {!rows.length && (
+                <tr>
+                  <td colSpan={5}>해당 법인이 없습니다.</td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+          {rows.length > limit && (
+            <button id="overflow" onClick={() => more(limit + 20)}>
+              더 보기 <ChevronDown />
+            </button>
+          )}
+          <div className="flex spread below">
+            <small>
+              {mode === 8
+                ? "한국 시간 기준 · 법인별 같은 유형·관리일은 1건"
+                : mode === 5
+                  ? "재연락 도래 · 권리 일정 · 전후 45일 임기 · 주총 확인"
+                  : mode === 0
+                    ? "최근 경과 순 · 과거 기록 포함"
+                    : "법인명을 눌러 상세 확인 및 연락 기록"}
+            </small>
+            <a className="link" href="/admin/term-notices">
+              임기 만료 안내 작성 <ArrowUpRight />
+            </a>
+          </div>
+        </section>
+        <aside className="aside">
+          <div className="panel pad">
+            <h2>우선 확인할 법인</h2>
+            {priority.map((g, i) => (
+              <button
+                className={"notice " + ["red", "orange", "green"][i]}
+                key={g.key}
+                onClick={() => select(g)}
+              >
+                <div className="flex spread">
+                  <b>{g.company_name}</b>
+                  <span className="pill">{badge(g)}</span>
+                </div>
+                <p>
+                  {g.due
+                    ? g.next + " 재연락 예정 · " + g.title
+                    : g.kind === "review"
+                      ? g.history.at(-1)?.memo
+                      : dot(g.day) +
+                        " · " +
+                        g.title +
+                        " · " +
+                        (g.kind === "agm"
+                          ? "실제 주총일을 확인하세요."
+                          : g.kind === "officer"
+                            ? "정관과 최근 중임·퇴임 내역을 확인하세요."
+                            : "권리 행사 여부를 확인하세요.")}
+                </p>
+              </button>
+            ))}
+            {!priority.length && <small>우선 확인할 일정이 없습니다.</small>}
+          </div>
+          <div className="agenda">
+            <h2>다가오는 일정</h2>
+            {agenda.map(({ day, i, group }) => (
+              <button
+                key={i + day}
+                className="line"
+                onClick={() => choose(i, day)}
+              >
+                <i>
+                  {Number(day.slice(5, 7))}월<b>{day.slice(8)}</b>
+                </i>
+                <div>
+                  <p>
+                    {i === 3
+                      ? "정기주총 준비 시작"
+                      : group
+                          .slice(0, 2)
+                          .map((g) => g.company_name)
+                          .join(" · ") + (group.length > 2 ? " 외" : "")}
+                  </p>
+                  <small>
+                    {day.slice(0, 4)}년 · {firms(group)}곳 ·{" "}
+                    {i === 3 ? "개최일 확인" : i === 9 ? "권리·기타" : "임원"}{" "}
+                    {records(group)}건
+                  </small>
+                </div>
+                <ChevronRight />
+              </button>
+            ))}
+            {!agenda.length && <small>예정된 일정이 없습니다.</small>}
+          </div>
+        </aside>
+      </div>
+      <footer className="foot flex spread">
+        <span>
+          정관과 후속 등기에 따라 실제 임기 만료일이 달라질 수 있습니다. 주총
+          준비 알림일은 개최일과 구분합니다.
+        </span>
+        <button className="link" onClick={() => choose(4)}>
+          46~90일 일정 {firms(lists[4])}곳 <ArrowRight />
+        </button>
+      </footer>
+      {task && (
+        <Followup
+          task={task}
+          close={() => select(null)}
+          saved={() => {
+            notify(task.company_name + " 업무 기록을 저장했습니다.");
+            select(null);
+            reload();
+          }}
+        />
+      )}
+    </main>
+  );
+}
+export default function Home() {
+  const [data, setData] = useState<HomeData | null>(null);
+  const [today, setToday] = useState("");
+  const [error, setError] = useState(false);
+  const [revision, refresh] = useState(0);
+  useEffect(() => {
+    let seq = 0;
+    async function load() {
+      const id = ++seq;
+      try {
+        const session = getSession();
+        if (!session) throw Error();
+        const r = await rest("rpc/erp_home", session.access_token, {
+          method: "POST",
+          body: "{}",
+        });
+        if (!r.ok) throw Error();
+        const result = await r.json();
+        if (id === seq) {
+          setToday(seoulToday());
+          setData(result);
+          setError(false);
+        }
+      } catch {
+        if (id === seq) {
+          setData(null);
+          setError(true);
+        }
+      }
+    }
+    void load();
+    window.addEventListener("focus", load);
+    const timer = setInterval(() => {
+      if (!document.hidden) void load();
+    }, 300000);
+    return () => {
+      seq++;
+      clearInterval(timer);
+      window.removeEventListener("focus", load);
+    };
+  }, [revision]);
+  return (
+    <div className="erp">
+      {data ? (
+        <>
+          <Header data={data} />
+          {data.permitted ? (
+            <Board
+              data={data}
+              today={today}
+              reload={() => refresh((r) => r + 1)}
+            />
+          ) : (
+            <main className="wrap">
+              회사관리와 견적서 작성은 상단 메뉴에서 이용하세요. 기한관리는 별도
+              권한이 필요합니다.
+            </main>
+          )}
+        </>
+      ) : (
+        <main className="wrap" role="status">
+          {error ? (
+            <>
+              <p>홈을 불러오지 못했습니다. 권한과 로그인 상태를 확인하세요.</p>
+              <button className="link" onClick={() => refresh((r) => r + 1)}>
+                다시 시도
+              </button>
+              <a href="/admin/companies">회사관리로 이동</a>
+            </>
+          ) : (
+            "업무 일정을 불러오고 있습니다."
+          )}
+        </main>
+      )}
+    </div>
   );
 }

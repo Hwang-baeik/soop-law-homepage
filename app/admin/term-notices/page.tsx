@@ -79,7 +79,8 @@ function ReviewRow({ row, busy, result, onChange }: {
 
 export default function TermNoticesPage() {
   const [data, setData] = useState<NoticeList | null>(null);
-  const [range, setRange] = useState<NoticeRange>("upcoming");
+  const [range, setRange] = useState<NoticeRange>(() => typeof window !== "undefined" && new URLSearchParams(window.location.search).has("overdue") ? "overdue" : "upcoming");
+  const [companyId, setCompanyId] = useState(() => typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("company") || "");
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState(new Set<string>());
   const [review, setReview] = useState<Review[] | null>(null);
@@ -118,7 +119,7 @@ export default function TermNoticesPage() {
   }, [range, reload]);
   useEffect(() => { if (reviewing) reviewHeading.current?.focus(); }, [reviewing]);
 
-  const visible = data?.companies.filter(c => c.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) ?? [];
+  const visible = data?.companies.filter(c => companyId ? c.id === companyId : c.name.toLocaleLowerCase().includes(search.trim().toLocaleLowerCase())) ?? [];
   const visibleSelected = visible.filter(c => selected.has(c.id)).length;
   const allVisible = visible.length > 0 && visibleSelected === visible.length;
   useEffect(() => {
@@ -196,13 +197,14 @@ export default function TermNoticesPage() {
         <label className="text-sm font-semibold">임기 만료 구간
           <select className={`${fieldClassName} mt-1`} value={range} onChange={event => {
             resetList();
+            setCompanyId("");
             setRange(event.target.value as NoticeRange);
           }}>
             {Object.entries(noticeRanges).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
         </label>
         <label className="text-sm font-semibold">회사명 검색
-          <input className={`${fieldClassName} mt-1`} value={search} onChange={event => setSearch(event.target.value)} placeholder="회사명을 입력해 주세요" />
+          <input className={`${fieldClassName} mt-1`} value={companyId ? visible[0]?.name || "" : search} onChange={event => { setCompanyId(""); setSearch(event.target.value); }} placeholder="회사명을 입력해 주세요" />
         </label>
       </div>
       {data && <>

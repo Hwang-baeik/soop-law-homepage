@@ -58,7 +58,8 @@ export function SiteHeader() {
     return () => { cancelled = true; window.removeEventListener("soop-auth-changed", onAuthChanged); };
   }, [pathname]);
 
-  const workspaceHref = role === "admin" || role === "staff" ? "/admin/companies" : "/mypage";
+  if (pathname === "/admin") return null;
+  const workspaceHref = role === "admin" || role === "staff" ? "/admin" : "/mypage";
   const workspaceLabel = role === "admin" ? "관리자" : role === "staff" ? "사무소 관리" : "내 회사";
   const homepage = pathname === "/";
   const mobileLinks = loggedIn
