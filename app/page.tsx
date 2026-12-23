@@ -113,13 +113,13 @@ export default function SoopLawOfficeHomepage() {
             <div>
               <p className="mb-3.5 text-xs font-semibold text-soop-forest lg:mb-5 lg:text-sm">서울 성수동 법무사 사무소</p>
               <h1 id="home-title" className="text-[clamp(1.45rem,8.4vw,3rem)] leading-[1.23] font-medium tracking-[-0.062em] break-keep text-soop-forest lg:text-[clamp(2.25rem,4.28vw,4.25rem)]">
-                법인·부동산 등기,
+                법인설립부터
                 <br />
-                <strong className="font-extrabold">서류 준비부터 접수까지</strong>
+                <strong className="font-extrabold">임원 임기 관리까지</strong>
               </h1>
               <p className="mt-4 max-w-lg text-sm leading-[1.8] break-keep text-soop-muted lg:mt-6 lg:text-lg">
-                법인설립, 임원변경, 부동산·상속등기.
-                <br className="hidden lg:block" />{" "}필요한 서류와 절차를 사안에 맞춰 안내합니다.
+                등기가 끝난 뒤에도 숲이 임원별 임기를 관리합니다.
+                <br className="hidden lg:block" />{" "}‘내 회사’에서 임기와 서류 보관 현황을 확인하세요.
               </p>
               <div id="consultation" className="mt-5 flex max-w-sm scroll-mt-24 gap-2 sm:max-w-none lg:mt-8 lg:gap-2.5">
                 <Link
@@ -135,7 +135,12 @@ export default function SoopLawOfficeHomepage() {
                   상담 문의
                 </Link>
               </div>
-              <ManagedCompanyCount />
+              <div className="flex flex-wrap items-end gap-x-6">
+                <ManagedCompanyCount />
+                <a href="#aftercare" className="py-1 text-sm font-semibold text-soop-forest underline underline-offset-4">
+                  법인 사후관리 알아보기
+                </a>
+              </div>
             </div>
 
             <div className="relative h-[clamp(13.75rem,72vw,24rem)] overflow-hidden bg-soop-rule lg:h-[clamp(23rem,41vw,41rem)]">
@@ -148,6 +153,35 @@ export default function SoopLawOfficeHomepage() {
                 className="object-cover object-[center_67%] lg:object-[center_59%]"
               />
             </div>
+          </div>
+        </section>
+
+        <section id="aftercare" aria-labelledby="aftercare-title" className="scroll-mt-20 bg-soop-forest py-12 text-white lg:py-20">
+          <div className={`${sectionShell} grid gap-8 lg:grid-cols-2 lg:gap-16`}>
+            <div>
+              <p className="mb-4 text-sm font-semibold text-emerald-100">법인 사후관리</p>
+              <h2 id="aftercare-title" className={sectionHeading}>
+                우리 회사 임원 임기,<br />언제 끝날까요?
+              </h2>
+              <p className="mt-5 max-w-md break-keep leading-7 text-white/85">
+                회원가입 후 사무소에서 회사 연결을 승인하면 ‘내 회사’에서 관리 중인 법인별로 정보를 확인할 수 있습니다.
+              </p>
+              <Link href="/consultation" className="mt-6 inline-flex min-h-12 items-center gap-4 rounded bg-white px-5 text-sm font-bold text-soop-forest hover:bg-emerald-50">
+                법인 사후관리 문의 <ArrowUpRight className="size-4" aria-hidden="true" />
+              </Link>
+            </div>
+            <dl className="divide-y divide-white/25 self-center border-y border-white/25">
+              {[
+                ["임원 임기 확인", "이사와 감사의 임기 만료 예정일을 확인하고 중임이나 변경등기를 미리 준비하세요."],
+                ["서류 보관 현황", "정관과 주주명부를 사무소에서 보관하고 있는지 확인할 수 있습니다."],
+                ["보관 자료 요청", "자료 요청 권한이 있는 대표자나 관리자는 필요한 서류를 온라인으로 요청할 수 있습니다."],
+              ].map(([label, detail]) => (
+                <div key={label} className="grid gap-2 py-5 sm:grid-cols-[8rem_1fr]">
+                  <dt className="font-bold">{label}</dt>
+                  <dd className="break-keep text-sm leading-6 text-white/85">{detail}</dd>
+                </div>
+              ))}
+            </dl>
           </div>
         </section>
 
