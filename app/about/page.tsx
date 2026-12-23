@@ -1,8 +1,8 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 
-const title = "사무소 소개 | 숲 법무사 사무소";
-const description = "서울 성수동 숲 법무사 사무소의 황배익·김지안 대표 법무사를 소개합니다.";
+const title = "황배익·김지안 법무사 소개 | 숲 법무사 사무소";
+const description = "황배익 법무사의 법인업무와 김지안 법무사의 민사소송 서류 작성·강제집행 업무를 소개합니다. 김지안 법무사는 법무사 시험 민사집행법, 공탁법, 민사사건관련 서류의 작성을 강의합니다.";
 
 export const metadata: Metadata = {
   title,

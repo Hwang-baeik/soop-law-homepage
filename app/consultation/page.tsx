@@ -1,8 +1,13 @@
 import { ConsultationForm } from "../../components/consultation-form";
 
+const title = "법인등기·부동산등기·민사집행 상담 문의 | 숲 법무사 사무소";
+const description = "서울 성동구 숲 법무사 사무소에 법인설립, 임원변경, 상속등기, 지급명령, 강제집행에 관한 문의를 이메일로 보내실 수 있습니다.";
+
 export const metadata = {
-  title: "문의메일 보내기 | 숲 법무사 사무소",
-  description: "상담 내용을 작성해 숲 법무사 사무소에 보내세요.",
+  title,
+  description,
+  alternates: { canonical: "/consultation" },
+  openGraph: { title, description, url: "/consultation", type: "website" },
 };
 
 export default function ConsultationPage() {

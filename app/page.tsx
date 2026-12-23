@@ -11,10 +11,15 @@ import {
 import { Card, CardContent } from "../components/ui/card";
 import { ManagedCompanyCount } from "../components/managed-company-count";
 import Link from "next/link";
-import { LecturePoster } from "../components/lecture-poster";
+
+const title = "숲 법무사 사무소 | 서울 성동구 성수동 법인등기·부동산등기·민사집행";
+const description = "성수역 인근 숲 법무사 사무소에서 법인설립, 임원변경등기, 본점이전등기, 부동산·상속등기, 지급명령과 채권압류·추심에 필요한 서류와 비용을 안내합니다.";
 
 export const metadata = {
-  description: "서울 성수동 숲 법무사 사무소의 등기·민사 업무와 김지안 법무사의 법무사 시험 강의(민사집행법, 공탁법, 민사사건관련 서류의 작성)를 소개합니다.",
+  title,
+  description,
+  alternates: { canonical: "/" },
+  openGraph: { title, description, url: "/", siteName: "숲 법무사 사무소", locale: "ko_KR", type: "website" },
 };
 
 
@@ -38,7 +43,7 @@ const services = [
   {
     title: "법인등기",
     href: "/board?category=법인등기%20절차",
-    desc: "설립, 임원변경, 본점이전, 증자·감자, 정관변경",
+    desc: "법인설립, 임원변경등기, 본점이전등기, 증자·감자, 정관변경",
     action: "절차 보기",
   },
   {
@@ -50,7 +55,7 @@ const services = [
   {
     title: "민사집행",
     href: "/board?category=민사집행%20절차",
-    desc: "압류, 추심, 강제집행",
+    desc: "채권압류 및 추심명령, 강제집행",
     action: "절차 보기",
   },
 ];
@@ -80,6 +85,28 @@ function LogoMark({ compact = false }: { compact?: boolean }) {
 export default function SoopLawOfficeHomepage() {
   return (
     <div className="min-h-screen bg-stone-50 text-stone-900">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{ __html: JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "LegalService",
+          name: office.name,
+          url: "https://sooplaw.com/",
+          telephone: office.phone,
+          email: office.email,
+          address: {
+            "@type": "PostalAddress",
+            addressCountry: "KR",
+            addressRegion: "서울특별시",
+            addressLocality: "성동구",
+            streetAddress: "연무장5가길 25, 315호",
+          },
+          knowsAbout: services.map(service => service.title),
+          employee: ["황배익", "김지안"].map(name => ({
+            "@type": "Person", name, jobTitle: "대표 법무사", url: "https://sooplaw.com/about",
+          })),
+        }).replace(/</g, "\\u003c") }}
+      />
       <main id="main-content">
         <section aria-labelledby="home-title" className="border-b border-soop-rule bg-soop-paper">
           <div className="mx-auto grid max-w-[88rem] items-center gap-6 px-5 pt-9 pb-6 sm:px-8 lg:min-h-[calc(100svh-5.125rem)] lg:grid-cols-[1.16fr_1fr] lg:gap-[clamp(2.5rem,5.6vw,5.5rem)] lg:px-16 lg:py-[clamp(2.5rem,5vw,4.75rem)]">
@@ -338,7 +365,6 @@ export default function SoopLawOfficeHomepage() {
             </Card>
           </div>
         </section>
-        <LecturePoster />
       </main>
 
       <footer className="border-t border-stone-200 bg-stone-950 px-6 py-10 text-stone-300">
